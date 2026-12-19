@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PELICAN RIDING A BICYCLE</title>
+<meta name="claude:search" content="A three-minute superhero-style movie trailer drawn live in the browser with three.js: a pelican, standing in for an AI model, keeps failing the famous 'SVG of a pelican riding a bicycle' test, learns to ride, meets a chrome cheater twin and wins when the test changes. Click to play with sound; press R afterwards to ride the bike yourself with real bicycle physics.">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#ddd;font:13px/1.4 ui-monospace,Menlo,monospace;overflow:hidden}
+#film{position:fixed;inset:0;margin:auto;width:min(100vw,177.78vh);height:min(100vh,56.25vw);display:block;cursor:pointer}
+#ui{position:fixed;left:16px;bottom:34px;opacity:.75;pointer-events:none;text-shadow:0 1px 2px #000}
+#bar{position:fixed;left:16px;right:16px;bottom:10px;width:calc(100% - 32px);opacity:.35}
+#bar:hover{opacity:.9}
+</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+<canvas id="film"></canvas>
+<div id="ui">loading…</div>
+<input id="bar" type="range" min="0" max="1000" value="0">
+<script type="module" src="/src/main.js"></script>
+</html>

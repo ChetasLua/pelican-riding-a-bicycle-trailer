@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8"><title>strip</title>
+<style>html,body{margin:0;background:#111}canvas#film{display:none}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+<canvas id="film"></canvas>
+<canvas id="sheet"></canvas>
+<script type="module">
+// Film-time contact strip: lab/strip.html?t=21&n=6&dt=0.1&cols=3&w=640&samples=1
+// Renders consecutive moments of the real film (same director as the player) into one image.
+import { Director } from '/src/core/director.js'
+import { shotAt } from '/src/timeline.js'
+try {
+  const q = new URLSearchParams(location.search)
+  const W = +(q.get('w') || 640), H = Math.round(W * 9 / 16)
+  const n = +(q.get('n') || 6), dt = +(q.get('dt') || 0.1), cols = +(q.get('cols') || 3), t0 = +(q.get('t') || 0)
+  const times = q.get('times') ? q.get('times').split(',').map(Number) : Array.from({ length: n }, (_, i) => t0 + i * dt)
+  const dir = new Director(document.getElementById('film'), W, H)
+  await dir.init(() => {}, [...new Set(times.map((t) => shotAt(t).world))])
+  const sheet = document.getElementById('sheet')
+  const rows = Math.ceil(times.length / cols)
+  sheet.width = cols * W; sheet.height = rows * (H + 22)
+  const g = sheet.getContext('2d')
+  g.fillStyle = '#111'; g.fillRect(0, 0, sheet.width, sheet.height)
+  times.forEach((t, i) => {
+    const shot = dir.frame(t, +(q.get('samples') || 1), 0.02)
+    const x = (i % cols) * W, y = Math.floor(i / cols) * (H + 22)
+    g.drawImage(document.getElementById('film'), x, y, W, H)
+    g.fillStyle = '#ff0'; g.font = '14px monospace'; g.fillText(`${t.toFixed(2)}s  ${shot.id}`, x + 6, y + H + 16)
+  })
+  document.body.style.width = sheet.width + 'px'
+  window.__READY = true
+} catch (e) { window.__ERR = String(e.stack || e); console.error(e) }
+</script>

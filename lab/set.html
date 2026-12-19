@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8"><title>set lab</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{width:100vw;height:100vh;display:block}#o{display:none}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+<canvas id="c"></canvas><canvas id="o"></canvas>
+<script type="module">
+// query: world, pos, look, fov, t, w, h, fog, exp, scale, anchor, nocap=1, shadow=half-extent, cams=px,py,pz,lx,ly,lz,fov;... (tiles 2x2)
+import * as THREE from 'three'
+import { Stage } from '/src/core/stage.js'
+import { WORLDS } from '/src/core/worlds.js'
+import { buildSet } from '/src/sets/index.js'
+try {
+  const q = new URLSearchParams(location.search)
+  const id = q.get('world') || 'ember'
+  const W = +(q.get('w') || innerWidth), H = +(q.get('h') || innerHeight)
+  const cams = q.get('cams') ? q.get('cams').split(';').map((s) => s.split(',').map(Number)) : null
+  const stage = new Stage(document.getElementById('c'), cams ? W >> 1 : W, cams ? H >> 1 : H)
+  if (q.has('scale')) WORLDS[id].scale = +q.get('scale')
+  if (q.has('anchor')) WORLDS[id].anchor = q.get('anchor').split(',').map(Number)
+  await stage.loadWorld(id)
+  const scene = new THREE.Scene()
+  const w = WORLDS[id]
+  scene.fog = new THREE.FogExp2(0x888888, +(q.get('fog') || w.fog))
+  scene.environment = stage.envFor(id)
+  const set = buildSet(id, scene, { t: +(q.get('t') || 0) })
+  const sun = new THREE.DirectionalLight(new THREE.Color(...w.sunColor), 3)
+  sun.position.set(...w.sun).multiplyScalar(40); sun.castShadow = true
+  const half = +(q.get('shadow') || set.sun?.half || 12)
+  sun.shadow.mapSize.set(4096, 4096)
+  Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 0.1, far: 140 })
+  sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02
+  scene.add(sun, sun.target)
+  if (!q.has('nocap')) {
+    const cap = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.61, 8, 16), new THREE.MeshStandardMaterial({ color: '#f2f2f2', roughness: 0.5 }))
+    cap.position.set(0, set.heightAt(0, 0) + 0.525, 0); cap.castShadow = true; scene.add(cap)
+  }
+  if (q.has('noset')) set.root.visible = false
+  const hint = set.camHint
+  const parse = (k, d) => (q.has(k) ? q.get(k).split(',').map(Number) : d)
+  const t = +(q.get('t') || 0)
+  const post = { exposure: +(q.get('exp') || 1) }
+  const shoot = (pos, look, fov) => {
+    const cam = stage.camera
+    cam.fov = fov; cam.updateProjectionMatrix()
+    cam.position.set(...pos); cam.lookAt(new THREE.Vector3(...look))
+    set.update(t)
+    stage.render({ world: id, scene, camera: cam, time: t, samples: +(q.get('samples') || 1) }, post)
+  }
+  if (cams) {
+    const o = document.getElementById('o'); o.width = W; o.height = H
+    const ctx = o.getContext('2d')
+    cams.forEach((c, i) => {
+      shoot(c.slice(0, 3), c.slice(3, 6), c[6] || 35)
+      ctx.drawImage(stage.renderer.domElement, (i % 2) * (W >> 1), (i >> 1) * (H >> 1))
+    })
+    document.getElementById('c').style.display = 'none'; o.style.display = 'block'; o.style.width = '100vw'; o.style.height = '100vh'
+  } else shoot(parse('pos', hint.pos), parse('look', hint.look), +(q.get('fov') || hint.fov))
+  window.__dbg = { scene, set, stage, shoot, redraw: () => (cams ? null : shoot(parse('pos', hint.pos), parse('look', hint.look), +(q.get('fov') || hint.fov))),
+    px: (x, y) => { const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'); g.drawImage(stage.renderer.domElement, 0, 0); return Array.from(g.getImageData(x, y, 1, 1).data).slice(0, 3) } }
+  console.log('tris', set.triangles())
+  window.__READY = true
+} catch (e) { window.__ERR = String(e.stack || e); console.error(e) }
+</script>

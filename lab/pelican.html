@@ -1,0 +1,151 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>pelican lab</title>
+<style>html,body{margin:0;background:#1b1d22;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { createPelican } from '../src/rig/pelican.js'
+
+const Q = new URLSearchParams(location.search)
+const W = innerWidth, H = innerHeight
+window.__READY = false
+try {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+  renderer.setSize(W, H); renderer.setPixelRatio(1)
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+  document.body.appendChild(renderer.domElement)
+  const pm = new THREE.PMREMGenerator(renderer)
+  const env = pm.fromScene(new RoomEnvironment(), 0.04).texture
+
+  const bg = (() => { const c = document.createElement('canvas'); c.width = 4; c.height = 256; const g = c.getContext('2d'); const gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, '#3b4048'); gr.addColorStop(0.55, '#2a2d33'); gr.addColorStop(1, '#17181c'); g.fillStyle = gr; g.fillRect(0, 0, 4, 256); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t })()
+
+  function studio(scene) {
+    scene.background = bg; scene.environment = env; scene.environmentIntensity = 0.38
+    const key = new THREE.DirectionalLight(0xfff1e0, 3.4); key.position.set(-2.6, 3.6, 3.2); key.castShadow = true
+    key.shadow.mapSize.set(2048, 2048); const c = key.shadow.camera; c.left = -2.2; c.right = 2.2; c.top = 2.2; c.bottom = -2.2; c.near = 0.5; c.far = 12
+    key.shadow.bias = -0.0004; key.shadow.normalBias = 0.012; key.shadow.radius = 4
+    scene.add(key)
+    const rim = new THREE.DirectionalLight(0xbcd6ff, 2.4); rim.position.set(2.8, 2.4, -3.0); scene.add(rim)
+    const fill = new THREE.HemisphereLight(0xaab4c8, 0x2a2118, 0.3); scene.add(fill)
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(9, 64), new THREE.MeshStandardMaterial({ color: 0x24262c, roughness: 0.95 }))
+    ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground)
+  }
+
+  function bikeProxy(scene, p) {
+    const g = new THREE.Group(); const mat = new THREE.MeshStandardMaterial({ color: 0x4a90e2, roughness: 0.5 }), dm = new THREE.MeshStandardMaterial({ color: 0x222222 })
+    const add = (m, pos) => { m.position.copy(pos); m.castShadow = true; g.add(m); return m }
+    add(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.26), dm), p.seat.clone().add(new THREE.Vector3(0, -0.02, 0)))
+    for (const k of ['pedalL', 'pedalR']) add(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.02, 0.12), mat), p[k].clone().add(new THREE.Vector3(0, -0.01, 0)))
+    for (const k of ['gripL', 'gripR']) if (p[k]) add(new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 8), mat), p[k])
+    const wheel = (z) => { const w = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.025, 8, 40), dm); w.rotation.y = Math.PI / 2; w.position.set(0, 0.34, z); w.castShadow = true; g.add(w) }
+    wheel(-0.55); wheel(0.62)
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.5, 8), mat); bar.rotation.z = Math.PI / 2; bar.position.set(0, 0.85, 0.3); g.add(bar)
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.7, 8), mat); post.position.set(0, 0.5, 0.3); post.rotation.x = 0.0; g.add(post)
+    scene.add(g); return g
+  }
+
+  function rideState(action, phase) {
+    const a = phase, cz = 0.12, cy = 0.27, r = 0.13
+    const r_ = {
+      seat: new THREE.Vector3(0, 0.62, -0.05),
+      pedalL: new THREE.Vector3(0.17, cy + r * Math.sin(a), cz + r * Math.cos(a)),
+      pedalR: new THREE.Vector3(-0.17, cy + r * Math.sin(a + Math.PI), cz + r * Math.cos(a + Math.PI)),
+      gripL: new THREE.Vector3(0.22, 0.85, 0.30), gripR: new THREE.Vector3(-0.22, 0.85, 0.30),
+    }
+    if (action === 'push') { r_.gripL = new THREE.Vector3(0.28, 0.88, 0.42); delete r_.gripR }
+    return r_
+  }
+
+  function lookPt(cam) { return new THREE.Vector3(0.7, 0.9, 3.0) }
+  function parseEmo(s) { const o = {}; if (!s) return o; for (const part of s.split(',')) { const [k, v] = part.split(':'); o[k] = v === undefined ? 1 : parseFloat(v) } return o }
+
+  function build(opts) {
+    const scene = new THREE.Scene(); studio(scene)
+    const pel = createPelican({ variant: opts.variant, seed: 1 }); scene.add(pel.object)
+    if (opts.bandage) pel.setBandage({ wingL: true, head: true })
+    pel.reset()
+    const st = { action: opts.action, phase: opts.phase || 0, emotion: parseEmo(opts.emotion) }
+    if (opts.actionMix) st.actionMix = opts.actionMix
+    const cam = new THREE.PerspectiveCamera(30, opts.aspect, 0.05, 50)
+    if (opts.action === 'ride' || opts.action === 'push') { st.ride = rideState(opts.action, st.phase); bikeProxy(scene, st.ride) }
+    if (opts.look) st.look = cam.position  // set below once camera placed
+    if (opts.extra) Object.assign(st, opts.extra)
+    // camera
+    const sc = pel.object.scale.x
+    const place = () => {
+      const cm = opts.cam
+      const hp = new THREE.Vector3(); pel.socket('head').getWorldPosition(hp)
+      const tgt = new THREE.Vector3(), pos = new THREE.Vector3()
+      const s = opts.variant === 'chick' ? 0.55 : opts.variant === 'overfit' ? 1.08 : 1
+      if (cm === 'face') { const bt = new THREE.Vector3(); pel.socket('billTip').getWorldPosition(bt); tgt.copy(hp).lerp(bt, 0.42); const yaw = Math.atan2(bt.x - hp.x, bt.z - hp.z); const off = new THREE.Vector3(0.62, 0.1, 0.8).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).multiplyScalar(s * 1.55); pos.copy(tgt).add(off); cam.fov = 28 }
+      else if (cm === 'eye') { const e = pel._dbg.eyes[0].mount; e.getWorldPosition(tgt); const d = new THREE.Vector3(0, 0, 1).transformDirection(e.matrixWorld); pos.copy(tgt).addScaledVector(d, 0.32 * s); pos.y += 0.02; cam.fov = 22 }
+      else if (cm === 'headside') { tgt.copy(hp); pos.copy(tgt).add(new THREE.Vector3(1.3 * s, 0.05, 0.15)); cam.fov = 28 }
+      else if (cm === 'front') { tgt.set(0, 0.6 * s, 0); pos.set(0, 0.75 * s, 3.4 * s); cam.fov = 30 }
+      else if (cm === 'side') { tgt.set(0, 0.6 * s, 0); pos.set(3.5 * s, 0.7 * s, 0); cam.fov = 30 }
+      else if (cm === 'back') { tgt.set(0, 0.55 * s, 0); pos.set(-2.0 * s, 0.9 * s, -2.5 * s); cam.fov = 30 }
+      else if (cm === 'high') { tgt.set(0, 0.6 * s, 0); pos.set(1.7 * s, 2.7 * s, 3.0 * s); cam.fov = 38 }
+      else if (cm === 'ride') { tgt.set(0, 0.7, 0.05); pos.set(2.3, 1.15, 2.4); cam.fov = 34 }
+      else if (cm === 'wide') { tgt.set(0, 0.55 * s, 0); pos.set(3.6 * s, 1.5 * s, 5.2 * s); cam.fov = 34 }
+      else { tgt.set(0, 0.55 * s, 0); pos.set(2.0 * s, 0.85 * s, 2.5 * s); cam.fov = 30 }
+      cam.position.copy(pos); cam.lookAt(tgt); cam.updateProjectionMatrix()
+    }
+    return { scene, pel, st, cam, place }
+  }
+  function run(b, t, extraFn) {
+    const dt = 1 / 60, n = Math.round(t / dt)
+    b.place()
+    for (let i = 0; i < n; i++) { if (extraFn) extraFn(b, i * dt); b.pel.update(dt, b.st) }
+    b.place()
+  }
+
+  const variant = Q.get('variant') || 'hero', action = Q.get('action') || 'stand'
+  const t = parseFloat(Q.get('t') || '1.0')
+  if (Q.get('grid')) {
+    const faces = Q.get('grid') === 'faces'
+    const fv = Q.get('variant') || 'hero'
+    const acts = Q.get('grid') === 'actions'
+    const cells = acts ? [['scream', 'anger:0.5', 'hero'], ['sit', 'sad:1', 'hero'], ['walk', 'joy:0.4', 'hero'], ['hop', 'joy:1', 'hero'], ['tumble', 'pain:1', 'hero'], ['lie', 'pain:1', 'hero'], ['push', 'anger:0.4', 'hero'], ['stand', 'smug:1', 'overfit'], ['stand', 'anger:0.4', 'overfit']].map(([a, e, v], i) => ({ variant: v, action: a, emotion: e, cam: a === 'push' ? 'ride' : (i === 8 ? 'face' : 'three'), look: i === 8 ? 1 : 0, phase: 1.0 + i * 0.3 })) : faces ? ['', 'anger:1', 'sad:1', 'joy:1', 'shock:1', 'pain:1', 'smug:1', 'hunger:1', 'desire:1'].map((e) => ({ variant: fv, action: 'stand', emotion: e, cam: 'face', look: 1 })) : [
+      { variant: 'hero', action: 'stand', emotion: '', cam: 'three' },
+      { variant: 'hero', action: 'scream', emotion: 'anger:0.6', cam: 'side' },
+      { variant: 'hero', action: 'ride', emotion: 'joy:0.6', cam: 'three', phase: 0.8 },
+      { variant: 'hero', action: 'stand', emotion: 'anger:1', cam: 'face', look: 1 },
+      { variant: 'overfit', action: 'stand', emotion: 'smug:1', cam: 'three' },
+      { variant: 'overfit', action: 'stand', emotion: 'anger:0.5', cam: 'three', glitch: 0.7 },
+      { variant: 'chick', action: 'stand', emotion: 'joy:1', cam: 'three' },
+      { variant: 'chick', action: 'stand', emotion: 'joy:0.7', cam: 'face', look: 1 },
+      { variant: 'hero', action: 'flap', emotion: 'desire:1', cam: 'high', phase: 3.1 },
+    ]
+    const cw = W / 3, ch = H / 3
+    renderer.setScissorTest(true); renderer.setClearColor(0x1b1d22)
+    cells.forEach((c, i) => {
+      const b = build({ ...c, aspect: cw / ch })
+      run(b, t, (bb, tt) => { bb.st.phase = (c.phase || 0) + (['flap', 'walk', 'hop', 'push'].includes(c.action) ? tt * 6 : 0); if (c.action === 'tumble') bb.pel.object.rotation.set(tt * 3, 0, tt * 2);  if (c.look) bb.st.look = lookPt(bb.cam) })
+      if (c.glitch) b.pel.setGlitch(c.glitch)
+      b.pel.update(1 / 60, b.st)
+      const x = (i % 3) * cw, y = H - (Math.floor(i / 3) + 1) * ch
+      renderer.setViewport(x, y, cw, ch); renderer.setScissor(x, y, cw, ch)
+      renderer.render(b.scene, b.cam)
+    })
+  } else {
+    const b = build({ variant, action, emotion: Q.get('emotion'), cam: Q.get('cam') || 'three', aspect: W / H, phase: parseFloat(Q.get('phase') || '0'), look: Q.get('look'), bandage: Q.get('bandage') })
+    const glitch = parseFloat(Q.get('glitch') || '0')
+    if (Q.get('mix')) { const o = {}; for (const p of Q.get('mix').split(',')) { const [k, v] = p.split(':'); o[k] = parseFloat(v) } b.st.actionMix = o }
+    if (Q.get('jolt')) b.joltAt = parseFloat(Q.get('jolt'))
+    run(b, t, (bb, tt) => {
+      if (action === 'flap' || action === 'walk' || action === 'hop' || action === 'push') bb.st.phase = (parseFloat(Q.get('phase') || '0')) + tt * (action === 'flap' ? 9 : 6)
+      if (bb.st.look && Q.get('look')) bb.st.look = lookPt(bb.cam)
+      if (bb.joltAt !== undefined) { const j = tt - bb.joltAt; bb.pel.object.position.set(0, j > 0 && j < 0.1 ? 0.12 * Math.sin(j / 0.1 * Math.PI) : 0, j > 0 ? -0.25 * Math.min(1, j * 12) : 0) }
+      if (glitch) bb.pel.setGlitch(glitch)
+    })
+    b.pel.update(1 / 60, b.st)
+    renderer.render(b.scene, b.cam)
+    window.__pel = b.pel; window.__info = b.pel.stats()
+    if (!Q.get('jolt')) { const t0 = performance.now(); for (let i = 0; i < 60; i++) b.pel.update(1 / 60, b.st); window.__ms = (performance.now() - t0) / 60 }
+  }
+  window.__READY = true
+} catch (e) { console.error(e); window.__ERR = String(e && e.stack || e) }
+</script></body></html>

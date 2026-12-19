@@ -1,0 +1,76 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>bike lab</title>
+<style>html,body{margin:0;background:#1b1d22;overflow:hidden}canvas{display:block}#hud{position:fixed;left:8px;top:6px;color:#9aa;font:12px monospace;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body><div id="hud"></div>
+<script type="module">
+import * as THREE from 'three'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { createBike } from '/src/rig/bike.js'
+const q = new URLSearchParams(location.search)
+const num = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d)
+try {
+  const W = innerWidth, H = innerHeight
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+  renderer.setSize(W, H); renderer.setPixelRatio(1)
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0
+  document.body.appendChild(renderer.domElement)
+  const scene = new THREE.Scene()
+  // studio gradient backdrop
+  const bgc = document.createElement('canvas'); bgc.width = 4; bgc.height = 256
+  const g = bgc.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, '#59616e'); gr.addColorStop(0.6, '#2c3038'); gr.addColorStop(1, '#17191d'); g.fillStyle = gr; g.fillRect(0, 0, 4, 256)
+  const bgt = new THREE.CanvasTexture(bgc); bgt.colorSpace = THREE.SRGBColorSpace; scene.background = bgt; scene.fog = new THREE.Fog(0x2a2d34, 8, 26)
+  const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.9
+  const key = new THREE.DirectionalLight(0xfff0dc, 2.6); key.position.set(-2.5, 4.5, 3.2); key.castShadow = true
+  key.shadow.mapSize.set(2048, 2048); const sc = key.shadow.camera; sc.left = -2.2; sc.right = 2.2; sc.top = 2.2; sc.bottom = -2.2; sc.near = 0.5; sc.far = 12; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.01
+  scene.add(key)
+  const rim = new THREE.DirectionalLight(0x9ec4ff, 1.1); rim.position.set(3, 2, -3); scene.add(rim)
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(60, 64), new THREE.MeshStandardMaterial({ color: 0x3b3e46, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground)
+  const cam = new THREE.PerspectiveCamera(30, W / H, 0.05, 60)
+  const bikes = []
+  const set = (b, o) => b.set(o)
+  const grid = q.get('grid')
+  let info = ''
+  if (grid) {
+    const cfgs = [
+      ['kid', { basket: true }, {}], ['kid', {}, { wheelRoundness: 0, chainLinks: 0, pedalAttach: 0, crank: 0.6 }], ['kid', {}, { snap: 1, steer: 0.35 }], ['kid', {}, { flat: 1 }],
+      ['gold', {}, { crank: 0.9 }], ['trike', {}, { crank: 0.3 }], ['unicycle', {}, { crank: 0.8 }], ['unicycle', { paint: 'gold' }, { crank: 0.2 }],
+    ]
+    const page = grid === '2' ? 1 : 0
+    cfgs.slice(page * 4, page * 4 + 4).forEach(([kind, o, st], i) => {
+      const b = createBike({ kind, seed: 3 + i, ...o })
+      b.object.position.set(0, 0, (i - 1.5) * 1.8)
+      set(b, st); scene.add(b.object); bikes.push(b); info += `${kind}:${b.triangles} `
+      for (let k = 0; k < 60; k++) b.update(1 / 60)
+    })
+    cam.fov = 26; cam.updateProjectionMatrix(); cam.position.set(-8.4, 1.2, 0); cam.lookAt(0, 0.45, 0)
+  } else {
+    const kind = q.get('kind') || 'kid'
+    const b = createBike({ kind, seed: num('seed', 1), basket: q.get('basket') === '1', paint: q.get('paint') || 'kid' })
+    set(b, { wheelRoundness: num('roundness', 1), chainLinks: num('chain', 1), pedalAttach: num('pedal', 1), flat: num('flat', 0), crank: num('crank', 0), steer: num('steer', 0), snap: num('snap', 0), kickstand: num('stand', 0), wheelF: num('wheel', 0), wheelR: num('wheel', 0) })
+    scene.add(b.object); bikes.push(b)
+    for (let k = 0; k < 90; k++) b.update(1 / 60)
+    const camName = q.get('cam') || 'side'
+    const cams = {
+      side: [[-3.6, 0.55, 0.0], [0, 0.42, 0], 24],
+      threequarter: [[-1.75, 0.95, 1.9], [0, 0.42, 0.06], 30],
+      close: [[-0.85, 0.72, 1.05], [0, 0.55, 0.14], 32],
+      drive: [[-0.62, 0.3, -0.26], [0, 0.26, -0.2], 34],
+      front: [[-0.2, 0.7, 2.2], [0, 0.5, 0.2], 28],
+      top: [[-0.3, 2.6, 0.5], [0, 0.4, 0.1], 30],
+      saddle: [[-0.7, 0.85, -0.65], [0, 0.55, -0.15], 32],
+      bars: [[-0.55, 1.05, 0.7], [0, 0.78, 0.2], 32],
+    }
+    const c = cams[camName] || cams.side
+    cam.position.set(...c[0]); cam.fov = c[2]; cam.updateProjectionMatrix(); cam.lookAt(...c[1])
+    if (q.get('cx')) { cam.position.set(num('cx', 0), num('cy', 1), num('cz', 3)); cam.lookAt(num('tx', 0), num('ty', 0.4), num('tz', 0)); }
+    const an = b.anchors()
+    info = `${kind} tris=${b.triangles} seat=${an.seat.y.toFixed(3)} grip=${an.gripL.y.toFixed(3)} bb=${an.bbCenter.y.toFixed(3)}`
+  }
+  document.getElementById('hud').textContent = info
+  renderer.render(scene, cam)
+  window.__scene = scene; window.__bikes = bikes
+  window.__READY = true
+} catch (e) { console.error(e); window.__ERR = String(e && e.stack || e) }
+</script></body></html>

@@ -1,0 +1,8 @@
+node_modules/
+vendor/
+audio/raw/
+*.h264
+*.wav
+render/
+.DS_Store
+dist/
