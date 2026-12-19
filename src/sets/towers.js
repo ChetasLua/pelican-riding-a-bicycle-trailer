@@ -71,12 +71,12 @@ export function build() {
   }
   const wheatGeo = new THREE.BufferGeometry()
   wheatGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); wheatGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); wheatGeo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); wheatGeo.setIndex(idx)
-  const wheatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: THREE.DoubleSide, envMapIntensity: 0.9 })
+  const wheatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: THREE.DoubleSide, envMapIntensity: 1.2, color: 0xffe0b0 })
   const wu = { uTime: { value: 0 }, uFade: { value: new THREE.Vector4(0, 10, 18, 60) } }
   wheatMat.customProgramCacheKey = () => 'towers-wheat'
   wheatMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, wu)
-    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n #ifdef USE_COLOR\n  totalEmissiveRadiance += vColor.rgb * 0.7;\n #endif')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n #ifdef USE_COLOR\n  totalEmissiveRadiance += vColor.rgb * 0.85;\n #endif')
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime; uniform vec4 uFade; varying float vFadeOut;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>

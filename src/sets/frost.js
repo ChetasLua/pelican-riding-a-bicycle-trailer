@@ -55,7 +55,7 @@ export function build() {
     },
   })
   const mat = groundMaterial(granite, {
-    key: 'frost-granite', tri: true, tile, normalScale: 1.2, envMapIntensity: 0.9, spec: 0.6, edge: [0, 0, 25, 120], edgeAdd: 260,
+    key: 'frost-granite', tri: true, tile, normalScale: 1.2, envMapIntensity: 1.5, color: 0xe6eeff, spec: 0.6, edge: [0, 0, 25, 120], edgeAdd: 260,
     fragment: snowFragment({ cover: 0.5, scale: 0.38, gloss: 0.5 }),
   })
   const terrain = makeTerrain({

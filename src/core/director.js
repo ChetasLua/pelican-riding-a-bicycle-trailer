@@ -5,6 +5,8 @@ import { Stage } from './stage.js'
 import { Overlay, loadFonts } from './overlay.js'
 import { SHOTS, shotAt, DURATION } from '../timeline.js'
 import * as kit from './kit.js'
+import { prepareProbe, calibrate, createGround } from './ground.js'
+import { WORLDS } from './worlds.js'
 
 export const STEP = 1 / 240
 const lanes = {}
@@ -36,7 +38,12 @@ export class Director {
     for (const key in mods) { try { this.k[key] = await mods[key]() } catch (e) { console.warn('module', key, e.message); this.k[key] = null } }
     const worlds = [...new Set(SHOTS.map((s) => s.world).filter(Boolean))].filter((w) => !onlyWorlds || onlyWorlds.includes(w))
     let i = 0
-    for (const w of worlds) { progress(i++ / worlds.length, w); await this.stage.loadWorld(w) }
+    for (const w of worlds) {
+      progress(i++ / worlds.length, w); await this.stage.loadWorld(w)
+      if (WORLDS[w].terrain) { await prepareProbe(this.stage, w); calibrate(this.stage, w) }
+    }
+    this.k.ground = { create: (id, o) => createGround(this.stage, id, o) }
+    this.k.sets?.setGroundFactory?.((id, o) => createGround(this.stage, id, o))
     progress(1, 'ready')
   }
   def(shot) { return lanes[shot.lane]?.[shot.id] }

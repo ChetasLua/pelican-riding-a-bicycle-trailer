@@ -254,6 +254,199 @@ function starField(n, seed, radius = 300) {
   return p
 }
 
+
+// ============================================================ v2 FX layer: marks, spray, vapour, wind (all deterministic)
+const col = (a) => a
+const PRE = {
+  snowpuff: { kind: 'sprite', blend: 'normal', life: [1.0, 2.0], speed: [1.0, 3.4], spread: 1.2, gravity: -1.6, drag: 1.6, size: [0.12, 0.32], sizeEnd: 1.9, rot: true, color: [[0, 1, 1, 1, 0], [0.08, 0.97, 0.99, 1.0, 0.95], [1, 0.9, 0.95, 1, 0]] },
+  powder: { kind: 'sprite', blend: 'normal', life: [1.5, 3.0], speed: [1.0, 3.0], spread: 0.7, gravity: -0.4, drag: 0.9, size: [0.05, 0.14], sizeEnd: 1.6, rot: true, color: [[0, 1, 1, 1, 0], [0.1, 1, 1, 1, 0.85], [1, 0.95, 1, 1, 0]] },
+  breath: { kind: 'sprite', blend: 'normal', life: [0.9, 1.6], speed: [0.15, 0.5], spread: 0.5, gravity: 0.35, drag: 1.2, size: [0.05, 0.1], sizeEnd: 3.4, rot: true, color: [[0, 1, 1, 1, 0], [0.15, 1, 1, 1, 0.55], [1, 1, 1, 1, 0]] },
+  gravel: { kind: 'sprite', blend: 'normal', life: [0.5, 1.1], speed: [1.5, 4.5], spread: 0.6, gravity: -9.0, drag: 0.4, size: [0.025, 0.055], sizeEnd: 0.9, settle: true, color: [[0, 0.55, 0.5, 0.45, 1], [1, 0.5, 0.45, 0.4, 1]] },
+  road: { kind: 'sprite', blend: 'normal', life: [0.9, 1.8], speed: [0.8, 2.4], spread: 0.9, gravity: 0.1, drag: 2.2, size: [0.18, 0.4], sizeEnd: 2.8, rot: true, color: [[0, 0.8, 0.7, 0.55, 0], [0.1, 0.8, 0.7, 0.55, 0.6], [1, 0.8, 0.7, 0.55, 0]] },
+  leaf: { kind: 'sprite', blend: 'normal', life: [1.2, 2.4], speed: [0.8, 2.2], spread: 1.3, gravity: -0.5, drag: 1.1, size: [0.03, 0.07], sizeEnd: 1, sway: 0.8, color: [[0, 0.6, 0.45, 0.2, 1], [1, 0.5, 0.35, 0.15, 0.9]] },
+  steam: { kind: 'sprite', blend: 'normal', life: [3.0, 5.0], speed: [0.3, 1.4], spread: 1.6, gravity: 0.02, drag: 1.4, size: [1.4, 2.6], sizeEnd: 2.0, rot: true, color: [[0, 1, 1, 1, 0], [0.18, 0.97, 0.98, 1, 0.38], [0.8, 0.95, 0.97, 1, 0.28], [1, 0.95, 0.97, 1, 0]] },
+  needle: { kind: 'sprite', blend: 'normal', life: [1.0, 2.2], speed: [0.5, 2.5], spread: 1.2, gravity: -2.2, drag: 0.8, size: [0.015, 0.035], stretch: 0.06, sway: 0.5, color: [[0, 0.35, 0.4, 0.15, 1], [1, 0.3, 0.35, 0.12, 0.9]] },
+}
+const mkP = (k, scene, set, name, max, seed) => mkParticles(k, scene, set, PRE[name] || name, max, seed)
+function decalTex(kind) {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 128
+  const g = c.getContext('2d'); g.clearRect(0, 0, 64, 128)
+  if (kind === 'foot') { // webbed three-toe print, toes toward +Z (top of canvas = +Z after rotation)
+    g.fillStyle = '#fff'
+    g.beginPath(); g.moveTo(32, 112); g.lineTo(12, 40); g.quadraticCurveTo(32, 10, 52, 40); g.closePath(); g.globalAlpha = 0.55; g.fill()
+    g.globalAlpha = 1; for (const x of [14, 32, 50]) { g.beginPath(); g.ellipse(x, x === 32 ? 22 : 36, 5, 16, (x - 32) * 0.012, 0, Math.PI * 2); g.fill() }
+  } else { // soft streak
+    const gr = g.createLinearGradient(0, 0, 64, 0); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)')
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 128)
+    const gv = g.createLinearGradient(0, 0, 0, 128); gv.addColorStop(0, 'rgba(0,0,0,0)'); gv.addColorStop(0.15, 'rgba(0,0,0,1)'); gv.addColorStop(0.85, 'rgba(0,0,0,1)'); gv.addColorStop(1, 'rgba(0,0,0,0)')
+    g.globalCompositeOperation = 'destination-in'; g.fillStyle = gv; g.fillRect(0, 0, 64, 128)
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t
+}
+class Decals { // ground marks draped as flat quads (footprints, skid marks, wing sweeps); append-only per replay
+  constructor(scene, set, kind, color, opacity, max = 300) {
+    this.set = set; this.max = max; this.n = 0
+    const geo = new THREE.PlaneGeometry(1, 1); geo.rotateX(-Math.PI / 2)
+    this.mat = new THREE.MeshBasicMaterial({ map: decalTex(kind), color, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: true })
+    this.mesh = new THREE.InstancedMesh(geo, this.mat, max); this.mesh.frustumCulled = false; this.mesh.count = 0; this.mesh.renderOrder = 3
+    scene.add(this.mesh)
+    this.m = new Matrix4(); this.q = new Quaternion(); this.q2 = new Quaternion(); this.P = v3(); this.N = v3(); this.S = v3()
+  }
+  reset() { this.n = 0; this.mesh.count = 0 }
+  add(x, z, yaw, w, l) {
+    if (this.n >= this.max) return
+    const y = this.set.heightAt(x, z) + 0.025
+    this.set.normalAt(x, z, this.N)
+    this.q.setFromUnitVectors(_UP, this.N); this.q2.setFromAxisAngle(_UP, yaw); this.q.multiply(this.q2)
+    this.m.compose(this.P.set(x, y, z), this.q, this.S.set(w, 1, l))
+    this.mesh.setMatrixAt(this.n++, this.m); this.mesh.count = this.n; this.mesh.instanceMatrix.needsUpdate = true
+  }
+  dispose() { this.mesh.geometry.dispose(); this.mat.map.dispose(); this.mat.dispose() }
+}
+const stepAt = (t, n) => Math.round(t * 240) % n === 0
+const onceAt = (t, dt, t0) => Math.abs(t - t0) < dt * 0.5
+const _o = v3(), _d = v3(), _w = v3()
+const rnd01 = (i) => hash(i * 1.37 + 0.11)
+
+// --- B01: flap-kicked snow, wing wash on the ledge, powder blowing off the edge, breath, footprints
+function fxB01(k, scene, set, pel, flaps, P, yaw) {
+  const snow = mkP(k, scene, set, 'snowpuff', 420, 21), powder = mkP(k, scene, set, 'powder', 500, 22), breath = mkP(k, scene, set, 'breath', 80, 23)
+  if (powder) powder.windX = -2.4
+  const feet = new Decals(scene, set, 'foot', 0x5a6a86, 0.7, 60), swipes = new Decals(scene, set, 'streak', 0x6d7c96, 0.5, 40)
+  const lay = () => { // prints leading in from behind him to where he stands
+    const fx_ = Math.sin(yaw), fz_ = Math.cos(yaw), lx = Math.cos(yaw), lz = -Math.sin(yaw)
+    for (let i = 9; i >= 1; i--) {
+      const sd = i % 2 ? 1 : -1, d = i * 0.52
+      feet.add(P.x - fx_ * d + lx * sd * 0.12, P.z - fz_ * d + lz * sd * 0.12, yaw + sd * 0.1, 0.17, 0.26)
+    }
+    feet.add(P.x + lx * 0.115, P.z + lz * 0.115, yaw, 0.17, 0.26); feet.add(P.x - lx * 0.115, P.z - lz * 0.115, yaw, 0.17, 0.26)
+  }
+  lay()
+  const pos = v3(), tip = v3()
+  return {
+    reset() { snow?.reset(); powder?.reset(); breath?.reset(); feet.reset(); swipes.reset(); lay() },
+    update(t, dt) {
+      pel.object.updateMatrixWorld(true)
+      // powder streaming off the ledge, thicker while the flock's wash goes over (0.9–2.6 s)
+      const gust = sm(t, 0.8, 1.5) * (1 - sm(t, 2.4, 3.2))
+      if (powder && stepAt(t, 8)) powder.emit(t, pos.set(4.5 - 8 * hash(t * 3.1), set.heightAt(0, 3.2) + 0.1, 3.1 + hash(t * 5) * 0.6), v3(-1, 0.4, 0.15), 3 + Math.round(8 * gust), { area: 1.5, speed: 1 + gust, life: 1 })
+      if (snow && stepAt(t, 24) && gust > 0.1) snow.emit(t, pos.set(2.0, set.heightAt(0.7, 1.6) + 0.05, 1.3), v3(-1, 0.25, -0.3), 4, { area: 1.2, speed: 1.5, size: 0.8 })
+      // flap attempts and the hop
+      for (let i = 0; i < flaps.length; i++) if (onceAt(t, dt, flaps[i] + 0.1)) {
+        for (const nm of ['wingTipL', 'wingTipR']) { const sck = pel.socket(nm); if (!sck) continue; sck.getWorldPosition(tip); tip.y = Math.max(tip.y, set.heightAt(tip.x, tip.z) + 0.05); snow?.emit(t, tip, v3(0, -0.2, 0.3), 5, { speed: 1.2, size: 0.8 }) }
+        snow?.emit(t, pos.set(P.x, set.heightAt(P.x, P.z) + 0.05, P.z), v3(0, 1, 0.1), 9, { area: 0.6, speed: 1.0, size: 0.8 })
+        const sd = i % 2 ? 1 : -1; swipes.add(P.x + Math.cos(yaw) * sd * 0.75, P.z - Math.sin(yaw) * sd * 0.75, yaw + Math.PI / 2 + sd * 0.4, 0.18, 0.9)
+      }
+      if (onceAt(t, dt, 3.0)) snow?.emit(t, pos.set(P.x, set.heightAt(P.x, P.z) + 0.05, P.z), v3(0, 1, 0), 20, { area: 0.4, speed: 1.4, size: 1.2 })
+      if (onceAt(t, dt, 3.3)) { snow?.emit(t, pos.set(P.x, set.heightAt(P.x, P.z) + 0.05, P.z), v3(0, 0.6, 0), 22, { area: 0.5, speed: 2.2, size: 1.1, spread: 1.6 }); feet.add(P.x + 0.12, P.z, yaw, 0.18, 0.28); feet.add(P.x - 0.12, P.z, yaw + 0.1, 0.18, 0.28) }
+      // breath vapour from the bill tip
+      if (breath && stepAt(t, 190)) { pel.socket('billTip')?.getWorldPosition(tip); breath.emit(t, tip, v3(-0.9, 0.25, 0.1), 5, { speed: 0.8 }) }
+      snow?.update(t); powder?.update(t); breath?.update(t)
+    },
+    dispose() { snow?.dispose?.(); powder?.dispose?.(); breath?.dispose?.(); feet.dispose(); swipes.dispose() },
+  }
+}
+// --- B02/B03: gravel + dust off the rear tyre at the shoulder, grit and leaves swirling in the wake
+function fxRoad(k, scene, set, rider, L, power = 1) {
+  const grit = mkP(k, scene, set, 'gravel', 360, 31), dust = mkP(k, scene, set, 'road', 300, 32), leaves = mkP(k, scene, set, 'leaf', 200, 33)
+  grit?.tint.set(0.7, 0.66, 0.6); dust?.tint.set(0.62, 0.52, 0.42); leaves?.tint.set(1, 0.9, 0.7)
+  const pos = v3(), dir = v3()
+  return {
+    reset() { grit?.reset(); dust?.reset(); leaves?.reset() },
+    update(t, dt) {
+      const S = rider.sim.state, fx_ = Math.sin(S.yaw), fz_ = Math.cos(S.yaw), sp = S.speed
+      if (sp > 1.2) {
+        pos.set(S.x - fx_ * 0.42, S.y + 0.03, S.z - fz_ * 0.42)
+        if (grit && stepAt(t, 3)) grit.emit(t, pos, dir.set(-fx_ * 0.5 - 0.7, 0.75, -fz_ * 0.5), Math.round(2 * power), { speed: 0.6 + sp * 0.18, area: 0.1 })
+        if (dust && stepAt(t, 5)) dust.emit(t, pos, dir.set(-fx_ * 0.4 - 0.5, 0.45, -fz_ * 0.4), Math.round(2 * power), { speed: 0.5, size: 0.8 + 0.1 * sp, area: 0.15 })
+        if (leaves && stepAt(t, 9)) leaves.emit(t, pos.set(S.x - fx_ * 1.2, S.y + 0.2, S.z - fz_ * 1.2), dir.set(-fx_ * 0.3, 0.6, -fz_ * 0.3), 3, { area: 0.5, speed: 0.8 + 0.1 * sp, height: 0.5 })
+      }
+      grit?.update(t); dust?.update(t); leaves?.update(t)
+    },
+    dispose() { grit?.dispose?.(); dust?.dispose?.(); leaves?.dispose?.() },
+  }
+}
+// --- B04: skid marks + drifting dust bank
+function fxSkid(k, scene, set, rider) {
+  const dec = new Decals(scene, set, 'streak', 0x050506, 0.62, 260)
+  const dust = mkP(k, scene, set, 'road', 360, 41); dust?.tint.set(0.55, 0.48, 0.4); if (dust) dust.windX = -0.5
+  const pos = v3(), dir = v3()
+  return {
+    reset() { dec.reset(); dust?.reset() },
+    update(t, dt) {
+      const S = rider.sim.state, fx_ = Math.sin(S.yaw), fz_ = Math.cos(S.yaw)
+      const rx = S.x - fx_ * 0.42, rz = S.z - fz_ * 0.42
+      if (t > 1.1 && t < 2.6 && stepAt(t, 3)) {
+        dec.add(rx, rz, S.yaw, 0.07, 0.3)
+        if (dust) dust.emit(t, pos.set(rx, S.y + 0.05, rz), dir.set(-fx_ * 0.3 - 0.4, 0.5, -fz_ * 0.3), t > 1.6 ? 2 : 1, { speed: 0.9, size: 0.55, area: 0.2 })
+      }
+      if (t > 2.6 && t < 4 && dust && stepAt(t, 14)) dust.emit(t, pos.set(rx, S.y + 0.1, rz), dir.set(-0.5, 0.4, 0.2), 1, { speed: 0.5, size: 0.6, area: 0.8 })
+      dust?.update(t)
+    },
+    dispose() { dec.dispose(); dust?.dispose?.() },
+  }
+}
+// --- B06: shooting star, dome glints, wind-blown grit
+function fxObs(k, scene, set, rider, headSock) {
+  const tex = (() => { const c = document.createElement('canvas'); c.width = 128; c.height = 8; const g = c.getContext('2d'); const gr = g.createLinearGradient(0, 0, 128, 0); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.85, 'rgba(210,230,255,0.9)'); gr.addColorStop(1, 'rgba(255,255,255,1)'); g.fillStyle = gr; g.fillRect(0, 2, 128, 4); return new THREE.CanvasTexture(c) })()
+  const star = new THREE.Mesh(new THREE.PlaneGeometry(14, 0.5), new THREE.MeshBasicMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, opacity: 0 }))
+  star.frustumCulled = false; scene.add(star)
+  const glint = new THREE.PointLight(0xaed0ff, 0, 6, 2); scene.add(glint)
+  const grit = mkP(k, scene, set, 'powder', 260, 51); if (grit) { grit.tint.set(0.8, 0.5, 0.35); grit.windX = 2.2 }
+  const hp = v3(), pos = v3()
+  return {
+    reset() { grit?.reset() },
+    update(t, dt) {
+      const S = rider.sim.state
+      // shooting star across the dome side of the sky 1.5–2.2 s
+      const u = rng(t, 1.5, 2.25)
+      star.material.opacity = u > 0 && u < 1 ? Math.sin(u * Math.PI) : 0
+      const sx = S.x + lerp(-26, 6, u), sy = S.y + lerp(34, 14, u), sz = S.z - 70
+      star.position.set(sx, sy, sz); star.rotation.set(0, 0, Math.atan2(-20, 32))
+      // cool light off the dome glinting in his eye
+      headSock()?.getWorldPosition(hp)
+      glint.position.set(hp.x - 0.3, hp.y + 0.25, hp.z - 0.8); glint.intensity = 2.2 * (0.55 + 0.45 * Math.sin(t * 2.4) * Math.sin(t * 0.7 + 1)) * sm(t, 0.5, 1.2)
+      if (grit && stepAt(t, 10)) grit.emit(t, pos.set(S.x - 4, S.y + 0.1, S.z - 2 + hash(t) * 4), v3(1, 0.1, 0), 3, { area: 1.5, speed: 1.2, size: 0.9 })
+      grit?.update(t)
+    },
+    dispose() { star.geometry.dispose(); star.material.dispose(); tex.dispose(); grit?.dispose?.() },
+  }
+}
+// --- B07/B08: steam rolling down through the pines (swallow + burst out), needles, sun shafts
+function fxVia(k, scene, set, rider, L, tt0, steamTrain) {
+  const steam = mkP(k, scene, set, 'steam', 900, 61), needles = mkP(k, scene, set, 'needle', 300, 62), dust = mkP(k, scene, set, 'road', 240, 63)
+  steam?.tint.set(0.93, 0.95, 1); dust?.tint.set(0.55, 0.45, 0.32)
+  if (steam) steam.windX = -0.6
+  const c = document.createElement('canvas'); c.width = 32; c.height = 128; const g = c.getContext('2d'); const gr = g.createLinearGradient(0, 0, 32, 0); gr.addColorStop(0, 'rgba(255,235,190,0)'); gr.addColorStop(0.5, 'rgba(255,235,190,0.8)'); gr.addColorStop(1, 'rgba(255,235,190,0)'); g.fillStyle = gr; g.fillRect(0, 0, 32, 128)
+  const stex = new THREE.CanvasTexture(c)
+  const smat = new THREE.MeshBasicMaterial({ map: stex, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false })
+  const shafts = new THREE.Group(); scene.add(shafts)
+  for (let i = 0; i < 8; i++) { const m = new THREE.Mesh(new THREE.PlaneGeometry(1.0 + hash(i) * 1.6, 15), smat); m.userData.i = i; shafts.add(m) }
+  const pos = v3(), dir = v3()
+  return {
+    reset() { steam?.reset(); needles?.reset(); dust?.reset() },
+    update(t, dt) {
+      const S = rider.sim.state, tt = tt0 + t, fz_ = Math.cos(S.yaw), fx_ = Math.sin(S.yaw)
+      // the dense bank: starts building at 2.6 s of B07 around the riders, swallowing them by ~4.2, thinning after B08 +1.2
+      const dens = tt < 5 ? sm(tt, 3.4, 4.8) * 0.8 : 0.7 * (1 - sm(tt, 5.0, 5.7))
+      if (steam && stepAt(t, 4) && dens > 0.02) steam.emit(t, pos.set(S.x + (hash(t * 7) - 0.5) * 5, S.y + 0.4 + hash(t * 3) * 3.5, S.z + fz_ * (-6.5 + hash(t * 11) * 4.0)), dir.set(-fx_, -0.1, -fz_), Math.round(1 + 4 * dens), { area: 1.2, speed: 0.8, size: 0.8 })
+      if (steam && tt0 > 4 && t < 0.6 && stepAt(t, 6)) steam.emit(t, pos.set(S.x + (hash(t * 9) - 0.5) * 3, S.y + 0.5 + hash(t * 5) * 2.4, S.z - fz_ * (0.2 + hash(t * 13) * 2.5)), dir.set(0, 0.1, -fz_), 2, { area: 1.0, speed: 0.6, size: 0.7, life: 0.7 })
+      // dust and needles kicked off the track + shaken from the pines by the rumble
+      if (dust && S.speed > 1 && stepAt(t, 5)) dust.emit(t, pos.set(S.x - fx_ * 0.42, S.y + 0.04, S.z - fz_ * 0.42), dir.set(-fx_ * 0.4 - 0.4, 0.5, -fz_ * 0.4), 2, { speed: 0.6, area: 0.15 })
+      if (needles && stepAt(t, 3)) needles.emit(t, pos.set(S.x + fx_ * 2 + (hash(t * 17) - 0.5) * 8, S.y + 3 + hash(t * 4) * 5, S.z + fz_ * (1 + hash(t * 2) * 8)), v3(0, -1, 0), 3, { area: 1, speed: 0.6 + sm(tt, 2, 6) })
+      if (needles && stepAt(t, 12)) needles.emit(t, pos.set(S.x - fx_ * 0.4, S.y + 0.05, S.z - fz_ * 0.4), dir.set(-fx_ * 0.3, 1, -fz_ * 0.3), 6, { area: 0.3, speed: 2.2 })
+      // sun shafts through the steam: stand in the pines either side of the rider, pulse with the density
+      shafts.children.forEach((m, i) => {
+        const s0 = (i - 3.5) * 2.1; m.position.set(S.x + 2.5 + Math.sin(i * 2.1) * 3.5, S.y + 6.5, S.z + fz_ * (5 + (i % 4) * 4) + s0 * 0.3)
+        m.rotation.set(0, 0.6 + i, -0.35)
+      })
+      smat.opacity = (0.08 + 0.2 * Math.max(dens, 0.2)) * (0.8 + 0.2 * Math.sin(tt * 2.1))
+      steam?.update(t); needles?.update(t); dust?.update(t)
+    },
+    dispose() { steam?.dispose?.(); needles?.dispose?.(); dust?.dispose?.(); stex.dispose(); smat.dispose() },
+  }
+}
+
 // ============================================================ B01 — FROST SUMMIT
 // Set: granite shelf around the origin, mountain wall behind (-Z), sheer drop beyond z ~ 3.5. Camera sits on the wall side and
 // looks out over the drop; the flock sweeps right-to-left over the void; PEL (facing left-out) tracks them, spreads, flaps, fails.
@@ -284,6 +477,7 @@ export const B01 = {
     bike.object.position.set(bx, set.heightAt(bx, bz), bz); bike.object.rotation.set(0, Math.PI / 2 + 0.25, 0.08)
     bike.set?.({ steer: -0.15, crank: 0.4 }); bike.update?.(0.01)
     const flock = makeFlock(32, 3); scene.add(flock.group)
+    const fx = fxB01(k, scene, set, pel, B01_FLAPS, B01_P, -1.55)
     const lookP = v3(), headW = v3(), st = { action: 'stand', emotion: {}, wing: {} }
     const birdsP = (i, t) => { // V formation drifting right-to-left over the void
       const lead = v3(), row = Math.floor((i + 1) / 2), side = i % 2 ? 1 : -1
@@ -296,7 +490,7 @@ export const B01 = {
     const camP = v3(), camS = v3()
     const api = {
       scene,
-      reset() { pel.reset() },
+      reset() { pel.reset(); fx.reset() },
       update(t, dt) {
         set.update(t)
         flock.birds.forEach((b, i) => {
@@ -329,10 +523,11 @@ export const B01 = {
         const y = tj > 0 && tj < 0.3 ? 0.16 * Math.sin(tj / 0.3 * Math.PI) : 0
         pel.object.position.set(B01_P.x, gy + y, B01_P.z)
         st.crouch = (t > 2.4 && t < 2.55 ? 0.8 * sm(t, 2.4, 2.55) : 0) + (t > 3.3 && t < 3.6 ? 0.7 * Math.sin((t - 3.3) / 0.3 * Math.PI) : 0)
-        st.fluff = 0.3 + 0.2 * Math.sin(t * 3)
+        st.fluff = 0.35 + 0.2 * Math.sin(t * 3) + 0.5 * sm(t, 0.8, 1.4) * (1 - sm(t, 2.3, 3.0)) + 0.4 * (t > 2.5 && t < 3.4 ? 1 : 0)
         st.tail = { pitch: -0.1 }
         pel.object.rotation.y = -1.7 + 0.2 * sm(t, 0, 2) - 0.15 * sm(t, 4.2, 5.2)
         pel.update(dt, st)
+        fx.update(t, dt)
       },
       camera(t, cam) {
         pel.object.updateMatrixWorld(true)
@@ -348,7 +543,7 @@ export const B01 = {
         if (t > 3.2 && t < 3.6) kit.shake(cam, t, 0.004 * Math.sin((t - 3.2) / 0.4 * Math.PI), 11, 2)
       },
       post(t) { return { exposure: 1, sat: 1.04, lift: [0.01, 0.01, 0.02], gain: [1.02, 1, 0.98] } },
-      dispose() { pel.dispose?.(); bike.dispose?.(); flock.dispose() },
+      dispose() { pel.dispose?.(); bike.dispose?.(); flock.dispose(); fx.dispose() },
     }
     return api
   },
@@ -399,17 +594,18 @@ export const B02 = {
     const { set, L, rider, kit } = R
     rider.pel.setBandage?.({ wingL: true })
     const leaves = mkParticles(k, scene, set, 'dust', 200, 6); if (leaves) leaves.tint.set(0.9, 0.85, 0.7)
-    const foc = v3()
+    const foc = v3(), fx = fxRoad(k, scene, set, rider, L, 1.2)
     const api = {
       scene,
-      reset() { rider.reset(); leaves?.reset() },
+      reset() { rider.reset(); leaves?.reset(); fx.reset() },
       update(t, dt) {
         set.update(t)
         const sp = lerp(1.8, 6.2, sm(t, 0, 3.0))
         const steer = pursuitXZ(R, 3 + sp * 0.5)
         rider.step(dt, { targetSpeed: sp, pedal: 1, steer, skill: 1 })
         const joy = sm(t, 0.2, 3.4)
-        rider.poseRider(dt, { emotion: { joy: 0.2 + 0.8 * joy }, bill: 0.05 + 0.2 * joy, fluff: 0.2 + 0.5 * joy })
+        rider.poseRider(dt, { emotion: { joy: 0.2 + 0.8 * joy }, bill: 0.05 + 0.2 * joy, fluff: 0.6 + 0.4 * joy, tail: undefined })
+        fx.update(t, dt)
         const S = rider.sim.state
         if (leaves && Math.round(t * 240) % 30 === 0) leaves.emit(t, v3(S.x + L.fx * 3, S.y + 0.2, S.z + L.fz * 3), v3(0, 1, 0), 3, { area: 2, life: 0.6, size: 0.3 })
         leaves?.update(t)
@@ -424,7 +620,7 @@ export const B02 = {
         kit.handheld(c, t, 1.6); kit.shake(c, t, 0.0012 * S.speed, 14, 5)
       },
       post(t) { return { exposure: 1, sat: 1.06, gain: [1.03, 1, 0.97] } },
-      dispose() { rider.dispose(); leaves?.dispose?.() },
+      dispose() { rider.dispose(); leaves?.dispose?.(); fx.dispose() },
     }
     return api
   },
@@ -447,19 +643,19 @@ export const B03 = {
     const { set, L, rider, kit } = R
     rider.pel.setBandage?.({ wingL: true })
     const dust = mkParticles(k, scene, set, 'dust', 160, 7); if (dust) dust.tint.set(0.9, 0.85, 0.75)
-    const foc = v3(), cp = v3()
+    const foc = v3(), cp = v3(), fx = fxRoad(k, scene, set, rider, L, 2)
     const api = {
       scene,
-      reset() { rider.reset(); dust?.reset() },
+      reset() { rider.reset(); dust?.reset(); fx.reset() },
       update(t, dt) {
         set.update(t)
         const sp = lerp(5.6, 7.6, sm(t, 0, 2.5))
         const steer = pursuitXZ(R, 3.5 + sp * 0.5)
         rider.step(dt, { targetSpeed: sp, pedal: 1, steer, skill: 1 })
         const S = rider.sim.state
-        rider.poseRider(dt, { emotion: { joy: 0.85 + 0.15 * sm(t, 0, 2) }, bill: 0.45 + 0.15 * Math.sin(t * 9), fluff: 0.7, pouch: 0.12 + 0.12 * Math.sin(t * 17), pouchStretch: 0.15, lean: S.lean * 0.5 - 0.06 })
+        rider.poseRider(dt, { emotion: { joy: 0.85 + 0.15 * sm(t, 0, 2) }, bill: 0.45 + 0.15 * Math.sin(t * 9), fluff: 1.0, pouch: 0.12 + 0.12 * Math.sin(t * 17), pouchStretch: 0.15, lean: S.lean * 0.5 - 0.06 })
         if (dust && Math.round(t * 240) % 24 === 0) dust.emit(t, v3(S.x - L.fx * 0.4, S.y + 0.05, S.z - L.fz * 0.4), v3(L.lx * 0.4, 0.6, L.lz * 0.4), 2, { area: 0.4, life: 0.5, size: 0.25 })
-        dust?.update(t)
+        dust?.update(t); fx.update(t, dt)
       },
       camera(t, c) {
         const S = rider.sim.state
@@ -472,7 +668,7 @@ export const B03 = {
         kit.handheld(c, t, 1.4); kit.shake(c, t, 0.0035, 16, 8)
       },
       post(t) { return { exposure: 1.02, sat: 1.1, gain: [1.04, 1, 0.96] } },
-      dispose() { rider.dispose(); dust?.dispose?.() },
+      dispose() { rider.dispose(); dust?.dispose?.(); fx.dispose() },
     }
     return api
   },
@@ -503,6 +699,7 @@ export const B04 = {
     const nano = mkPelican(k, 'chick', 7); scene.add(nano.object)
     const trike = mkBike(k, 'trike', { seed: 7 }); scene.add(trike.object)
     const dust = mkParticles(k, scene, set, 'dust', 200, 11); if (dust) dust.tint.set(0.95, 0.9, 0.8)
+    const fx = fxSkid(k, scene, set, rider)
     const TK = { u: -2.6, roll: 0, rollV: 0, speed: 2.2, wob: 0, crank: 0 }
     const nst = { action: 'ride', emotion: {}, ride: null }
     const pHead = v3(), nHead = v3(), cp = v3(), cs = v3(), tgtR = v3()
@@ -526,7 +723,7 @@ export const B04 = {
       nano.object.position.copy(trike.object.position); nano.object.quaternion.copy(trike.object.quaternion)
       const scared = sm(t, 1.0, 1.4) * (1 - sm(t, 2.7, 3.0))
       nst.action = 'ride'; nst.phase = TK.crank; nst.ride = nRide
-      nst.emotion = { fear: scared * 0.9, joy: sm(t, 2.9, 3.5) * 0.9 + 0.15 * (1 - scared) }
+      nst.fluff = 0.55 + 0.35 * Math.sin(TK.wob * 1.7); nst.emotion = { fear: scared * 0.9, joy: sm(t, 2.9, 3.5) * 0.9 + 0.15 * (1 - scared) }
       nst.bill = scared * 0.35 + sm(t, 3.0, 3.2) * 0.2
       pel(); nst.look = pHead
       nano.update(dt, nst)
@@ -534,7 +731,7 @@ export const B04 = {
     const pel = () => { rider.pel.object.updateMatrixWorld(true); rider.pel.socket('head')?.getWorldPosition(pHead) }
     const api = {
       scene,
-      reset() { rider.reset(); nano.reset(); Object.assign(TK, { u: -2.6, roll: 0, rollV: 0, speed: 2.2, wob: 0, crank: 0 }); dust?.reset() },
+      reset() { rider.reset(); nano.reset(); Object.assign(TK, { u: -2.6, roll: 0, rollV: 0, speed: 2.2, wob: 0, crank: 0 }); dust?.reset(); fx.reset() },
       update(t, dt) {
         set.update(t)
         // ---- NANO: forward speed, wobble, inverted-pendulum tipping toward PEL's side, held up by him from catchT
@@ -573,6 +770,7 @@ export const B04 = {
         }
         rider.poseRider(dt, ex)
         poseNano(t, dt)
+        fx.update(t, dt)
         if (dust && t > 1.2 && t < 2.2 && Math.round(t * 240) % 16 === 0) dust.emit(t, v3(S.x - L.fx * 0.4, S.y + 0.04, S.z - L.fz * 0.4), v3(L.lx, 0.5, L.lz), 4, { area: 0.3, life: 0.7, size: 0.45 })
         dust?.update(t)
       },
@@ -583,13 +781,13 @@ export const B04 = {
         const k1 = sm(t, 0, 4)
         const w = 0.3 + 0.45 * sm(t, 1.5, 3.0)
         cs.set(lerp(tp.x, S.x, w), 0.6 + set.heightAt(tp.x, tp.z) , lerp(tp.z, S.z, w))
-        cp.set(tp.x - 1.5 + 0.6 * k1, cs.y + lerp(0.25, 0.05, k1), tp.z - L.fz * lerp(4.6, 3.4, k1))
-        frameCam(c, kit, cp, cs, lerp(36, 30, k1), 0.0, -0.02)
+        cp.set(cs.x + lerp(5.2, 4.2, k1), cs.y + lerp(0.3, 0.1, k1), cs.z - 2.4 * L.fz)  // wall side, looking out over the road to the valley
+        frameCam(c, kit, cp, cs, lerp(34, 30, k1), 0.0, -0.05)
         kit.handheld(c, t, 1.2)
         if (t > 2.6 && t < 2.9) kit.shake(c, t, 0.004 * Math.sin((t - 2.6) / 0.3 * Math.PI), 12, 3)
       },
       post() { return { exposure: 1, sat: 1.05, gain: [1.03, 1, 0.97] } },
-      dispose() { rider.dispose(); nano.dispose?.(); trike.dispose?.(); dust?.dispose?.() },
+      dispose() { rider.dispose(); nano.dispose?.(); trike.dispose?.(); dust?.dispose?.(); fx.dispose() },
     }
     function nHeadV() { nano.object.updateMatrixWorld(true); nano.socket('head')?.getWorldPosition(nHead); return nHead }
     return api
@@ -606,6 +804,8 @@ export const B05 = {
     { t: 2.3, type: 'chirp', n: 3, gain: 0.5 },
     { t: 2.75, type: 'growl', dur: 1.1, gain: 0.7 },
     { t: 3.4, type: 'sigh', dur: 0.7, gain: 0.35 },
+    { t: 0.9, type: 'swoosh', gain: 0.3, pan: -0.4 },
+    { t: 1.3, type: 'chirp', n: 2, gain: 0.4, pan: -0.5 },
   ],
   build(k, shot) {
     const { kit } = k
@@ -620,6 +820,9 @@ export const B05 = {
     trike.object.position.set(0.4, 0, 0.05); trike.object.rotation.y = -Math.PI / 2 + 0.2
     nano.object.position.copy(trike.object.position); nano.object.rotation.copy(trike.object.rotation)
     bike.object.position.set(-1.6, 0, 0.5); bike.object.rotation.set(0, Math.PI / 2 + 0.5, 0.18)
+    const birdF = makeFlock(1, 9); scene.add(birdF.group); const bird = birdF.birds[0]
+    const drift = mkP(k, scene, set, 'road', 200, 71); drift?.tint.set(0.7, 0.6, 0.48); if (drift) drift.windX = 0.8
+    const barP = v3(), bp0 = v3(), bpp = v3(), bpn = v3()
     const fish = fishMesh(k, 0.2); fish.castShadow = true; scene.add(fish)
     const glow = new THREE.PointLight(0xffd070, 0, 1.6); scene.add(glow)
     const fishP = v3(), nTip = v3(), pTip = v3(), pHead = v3(), nHead = v3(), seat = v3(), g1 = v3(), g2 = v3(), tmp = v3()
@@ -628,10 +831,20 @@ export const B05 = {
     const pst = { action: 'stand', emotion: {} }
     const api = {
       scene,
-      reset() { pel.reset(); nano.reset() },
+      reset() { pel.reset(); nano.reset(); drift?.reset() },
       update(t, dt) {
         set.update(t)
         trike.object.updateMatrixWorld(true)
+        // creative moment: a small bird glides in and lands on the parked bike's handlebar, folds its wings and bobs
+        bike.object.updateMatrixWorld(true); anchorW(bike, 'gripL', barP); barP.y += 0.05
+        const birdAt = (tt) => { const u = rng(tt, 0.1, 1.3), e = 1 - (1 - u) * (1 - u); bp0.set(barP.x - 3.4, barP.y + 2.6, barP.z + 2.4); return bpp.copy(bp0).lerp(barP, e).add(v3(0, 0.3 * Math.sin(u * Math.PI) * (1 - u), 0)) }
+        const bq = birdAt(t).clone(), land = sm(t, 1.15, 1.35)
+        bird.g.position.copy(bq); bpn.copy(birdAt(t + 0.05)); if (land < 1) bird.g.lookAt(bpn); else { bird.g.rotation.set(0.05 * Math.sin(t * 9) * (t < 2.4 ? 1 : 0), -Math.PI / 2 + 0.4, 0) }
+        const fl = Math.sin(t * (14 - 6 * rng(t, 0.9, 1.3)) * 1) * (1 - land) * 0.9
+        bird.wl.rotation.z = lerp(0.15 + fl, -1.25, land); bird.wr.rotation.z = -lerp(0.15 + fl, -1.25, land)
+        bird.g.scale.setScalar(0.5)
+        if (drift && stepAt(t, 16)) drift.emit(t, v3(-3 + 5 * hash(t), 0.1, 0.8 + 1.5 * hash(t * 2)), v3(1, 0.2, 0), 2, { area: 1.2, speed: 1.2, size: 0.6 })
+        drift?.update(t)
         anchorW(trike, 'seat', seat); anchorW(trike, 'gripL', g1); anchorW(trike, 'gripR', g2)
         // --- PEL: holds the fish, bows to offer it, then smiles
         const offer = sm(t, 0.7, 1.35) * (1 - sm(t, 1.85, 2.4))
@@ -653,7 +866,7 @@ export const B05 = {
         const open = sm(t, 1.2, 1.4) * (1 - sm(t, 1.8, 2.0))
         ns.action = 'ride'; ns.ride = { seat, pedalL: anchorW(trike, 'pedalL', v3()), pedalR: anchorW(trike, 'pedalR', v3()), gripL: g1.clone(), gripR: g2.clone() }
         ns.emotion = { hunger: 0.7 * (1 - sm(t, 1.9, 2.1)), joy: sm(t, 2.1, 2.6) }
-        ns.bill = open * 0.9; ns.pouch = sm(t, 1.95, 2.15) * (1 - sm(t, 2.4, 3.2)) * 0.8
+        ns.fluff = 0.5 + 0.3 * Math.sin(t * 7); ns.bill = open * 0.9; ns.pouch = sm(t, 1.95, 2.15) * (1 - sm(t, 2.4, 3.2)) * 0.8
         ns.pouchStretch = sm(t, 1.95, 2.15) * (1 - sm(t, 2.2, 2.6)) * 0.6
         ns.look = pHeadV()
         nano.update(dt, ns)
@@ -679,7 +892,7 @@ export const B05 = {
         foc.copy(mid)
         const sx = lerp(0.2, 1.2, push), dist = lerp(4.6, 3.3, push) - 0.4 * sm(t, 2.6, 3.8)
         // the card sits mid-screen until ~2.8 s: keep the pair in the lower third, then rise to centre for the smile
-        frameCam(c, kit, v3(sx, lerp(0.5, 0.75, push), dist), foc, lerp(34, 26, push), 0, lerp(-0.42, -0.08, sm(t, 2.6, 3.6)))
+        frameCam(c, kit, v3(lerp(3.4, 2.6, push), lerp(1.35, 1.1, push), -1.6), foc, lerp(30, 24, push), 0, lerp(-0.3, -0.05, sm(t, 2.6, 3.6)))
         kit.handheld(c, t, 1.0)
       },
       post() { return { exposure: 1, sat: 1.05, gain: [1.03, 1, 0.96] } },
@@ -714,11 +927,12 @@ export const B06 = {
     nano.object.scale.setScalar(0.55)
     const stars = starField(260, 5); scene.add(stars)
     const motes = mkParticles(k, scene, set, 'dust', 120, 9); if (motes) motes.tint.set(1, 0.7, 0.5)
+    const fx = fxObs(k, scene, set, rider, () => rider.pel.socket('head'))
     const foc = v3(), head = v3(), pch = v3(), ns = { action: 'sit', emotion: { tired: 1 }, blink: 1 }
     const pchLook = () => v3(pch.x + 0.15, pch.y - 0.08, pch.z + 0.1)
     const api = {
       scene,
-      reset() { rider.reset(); nano.reset(); motes?.reset() },
+      reset() { rider.reset(); nano.reset(); motes?.reset(); fx.reset() },
       update(t, dt) {
         set.update(t); stars.material.opacity = sm(t, 0.5, 5.5) * 0.55
         const S = rider.sim.state
@@ -728,7 +942,7 @@ export const B06 = {
         rider.poseRider(dt, {
           emotion: { joy: 0.15 + 0.5 * down, tired: 0.3 * (1 - down) },
           bill: 0.5, look: lerpV(v3(S.x + 30, 6, S.z - 6), pchLook(), down),
-          lean: -0.05, pouch: 0.7 + 0.03 * Math.sin(t * 2.1), pouchStretch: 0.55, wing: { L: { spread: 0 }, R: { spread: 0 } },
+          fluff: 0.45 + 0.25 * Math.sin(t * 1.3) + 0.2 * Math.sin(t * 4.1), crouch: 0.05 * (0.5 + 0.5 * Math.sin(t * 2.3)), lean: -0.05, pouch: 0.7 + 0.03 * Math.sin(t * 2.1), pouchStretch: 0.55, wing: { L: { spread: 0 }, R: { spread: 0 } },
           lids: 0.0,
         })
         ns.blink = 1; ns.emotion = { tired: 1 }; ns.action = 'sit'; ns.bill = 0.0
@@ -740,7 +954,7 @@ export const B06 = {
         nano.object.scale.setScalar(0.62 * (1 + 0.02 * Math.sin(t * 2.3)))
         nano.update(dt, ns)
         if (motes && Math.round(t * 240) % 40 === 0) motes.emit(t, v3(S.x - 2, S.y + 0.2, S.z + 2), v3(0.3, 1, 0), 2, { area: 4, height: 2, life: 1.6, size: 0.1 })
-        motes?.update(t)
+        motes?.update(t); fx.update(t, dt)
       },
       camera(t, c) {
         const p = sm(t, 0, 6)
@@ -754,7 +968,7 @@ export const B06 = {
         kit.handheld(c, t, 0.7)
       },
       post(t) { return { exposure: 1.1, sat: 1.05, lift: [0.012, 0.005, 0.02] } },
-      dispose() { rider.dispose(); nano.dispose?.(); motes?.dispose?.() },
+      dispose() { rider.dispose(); nano.dispose?.(); motes?.dispose?.(); fx.dispose() },
     }
     return api
   },
@@ -914,11 +1128,12 @@ export const B07 = {
     rider.pel.setBandage?.({ wingL: true }); rider.lights = V.lights
     const nano = mkPelican(k, 'chick', 7); scene.add(nano.object)
     const needles = mkParticles(k, scene, set, 'dust', 120, 14); if (needles) needles.tint.set(1, 0.9, 0.6)
+    const fx = fxVia(k, scene, set, rider, L, 0)
     const R = { rider, L, O: v3(0, 0, z0), lat: (u) => (XCV(z0 - u)) / L.lx }
     const ns = { action: 'sit', emotion: {} }, look = v3(), cp = v3(), cs = v3()
     const api = {
       scene,
-      reset() { rider.reset(); nano.reset(); V.steam?.reset(); needles?.reset() },
+      reset() { rider.reset(); nano.reset(); V.steam?.reset(); needles?.reset(); fx.reset() },
       update(t, dt) {
         set.update(t); V.upd(t, dt)
         const sp = lerp(6.4, 7.6, sm(t, 0, 4))
@@ -930,22 +1145,22 @@ export const B07 = {
         rider.poseRider(dt, { emotion: { joy: 0.9 }, bill: 0.35 + 0.1 * Math.sin(t * 8), fluff: 0.8, pouch: 0.1 + 0.1 * Math.sin(t * 16), look: glance > 0.02 ? lerpV(v3(S.x, S.y + 1.3, S.z - 6), look, glance) : undefined, lean: S.lean * 0.5 })
         pelAtBasket(nano, rider, ns, t, dt, sm(t, 0.8, 1.4) * 0.6, glance > 0.02 ? look.clone() : v3(S.x, S.y + 2, S.z - 5))
         if (needles && Math.round(t * 240) % 20 === 0) needles.emit(t, v3(S.x + L.fx * 6, 3.5, S.z + L.fz * 6), v3(-L.fx, -0.3, -L.fz), 2, { area: 3, life: 0.5, size: 0.07, speed: 2 })
-        needles?.update(t)
+        needles?.update(t); fx.update(t, dt)
       },
       camera(t, c) {
         const S = rider.sim.state
         // low in front of the grinning pair -> crane up and back (train + viaduct reveal, rider tiny below) -> drop low again for B08
-        const a = sm(t, 0, 1.2), b = sm(t, 2.0, 3.0), d = sm(t, 3.9, 5)
+        const a = sm(t, 0, 1.2), b = sm(t, 1.8, 2.7), d = sm(t, 3.2, 4.0)
         const bb = b * (1 - d)
         // low front pair -> pull out to the forest on his left and up, rider small and low, viaduct + train filling the frame -> drop low again
         const ahead = lerp(3.4, 4.0, a) * (1 - bb) + 22 * bb, side = 7.0 * bb
         cp.set(S.x + L.fx * ahead + L.lx * side, S.y + lerp(0.4, 0.75, a) * (1 - bb) + 11.5 * bb, S.z + L.fz * ahead + L.lz * side)
         cs.set(S.x, S.y + lerp(1.0, 1.2, bb), S.z)
         frameCam(c, kit, cp, cs, lerp(34, 50, bb), lerp(0.28, 0.35, bb), lerp(-0.12, -0.55, bb))
-        kit.handheld(c, t, 1.4); kit.shake(c, t, 0.002, 13, 4)
+        kit.handheld(c, t, 1.4); kit.shake(c, t, 0.002 + 0.007 * sm(t, 1.5, 5), 13, 4)
       },
       post(t) { return { exposure: 1.02, sat: 1.08, gain: [1.02, 1.01, 1.0] } },
-      dispose() { rider.dispose(); nano.dispose?.(); V.steam?.dispose?.(); needles?.dispose?.() },
+      dispose() { rider.dispose(); nano.dispose?.(); V.steam?.dispose?.(); needles?.dispose?.(); fx.dispose() },
     }
     return api
   },
@@ -972,11 +1187,12 @@ export const B08 = {
     rider.pel.setBandage?.({ wingL: true }); rider.lights = V.lights
     const nano = mkPelican(k, 'chick', 7); scene.add(nano.object)
     const dust = mkParticles(k, scene, set, 'dust', 200, 15); if (dust) dust.tint.set(0.9, 0.85, 0.7)
+    const fx = fxVia(k, scene, set, rider, L, 5)
     const R = { rider, L, O: v3(0, 0, z0), lat: (u) => (XCV(z0 - u)) / L.lx }
     const ns = { action: 'sit', emotion: {} }, cp = v3(), cs = v3(), look = v3()
     const api = {
       scene,
-      reset() { rider.reset(); nano.reset(); V.steam?.reset(); dust?.reset() },
+      reset() { rider.reset(); nano.reset(); V.steam?.reset(); dust?.reset(); fx.reset() },
       update(t, dt) {
         set.update(t); V.upd(t, dt)
         const sp = lerp(7.4, 8.4, sm(t, 0, 3))
@@ -989,7 +1205,7 @@ export const B08 = {
         rider.poseRider(dt, { emotion: { joy: 1 }, bill: 0.5 + 0.1 * Math.sin(t * 9), fluff: 0.9, pouch: 0.15 + 0.15 * Math.sin(t * 17), lean: S.lean * 0.5 - 0.05, gripL: gl })
         pelAtBasket(nano, rider, ns, t, dt, sm(t, 0.9, 1.2), v3(S.x + 3, S.y + 6, S.z + 20))
         if (dust && Math.round(t * 240) % 20 === 0) dust.emit(t, v3(S.x - L.fx * 0.4, S.y + 0.04, S.z - L.fz * 0.4), v3(L.lx * 0.5, 0.5, L.lz * 0.5), 2, { area: 0.3, life: 0.6, size: 0.3 })
-        dust?.update(t)
+        dust?.update(t); fx.update(t, dt)
       },
       camera(t, c) {
         const S = rider.sim.state
@@ -999,13 +1215,13 @@ export const B08 = {
         cp.set(S.x + L.fx * ahead + L.lx * side, S.y + lerp(0.3, 0.42, a), S.z + L.fz * ahead + L.lz * side)
         cs.set(S.x, S.y + lerp(1.0, 1.3, a), S.z)
         frameCam(c, kit, cp, cs, lerp(36, 28, a), lerp(-0.1, -0.05, a), lerp(-0.2, -0.25, a))
-        kit.handheld(c, t, 1.2); kit.shake(c, t, 0.002 + 0.004 * sm(t, 3.0, 3.8), 15, 6)
+        kit.handheld(c, t, 1.2); kit.shake(c, t, 0.006 + 0.006 * sm(t, 2.5, 3.8), 15, 6)
       },
       post(t) {
-        const fl = sm(t, 3.45, 3.97)
+        const fl = sm(t, 3.55, 3.97)
         return { exposure: 1.02 + 3.0 * fl * fl, flash: 0.95 * fl, sat: 1.08, gain: [1.03, 1.0, 0.97], fade: t >= 3.96 ? 1 : 0 }
       },
-      dispose() { rider.dispose(); nano.dispose?.(); V.steam?.dispose?.(); dust?.dispose?.() },
+      dispose() { rider.dispose(); nano.dispose?.(); V.steam?.dispose?.(); dust?.dispose?.(); fx.dispose() },
     }
     return api
   },

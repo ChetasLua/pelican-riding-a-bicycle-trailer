@@ -68,6 +68,9 @@ export function build() {
       if (Math.abs(d) < 0.075) { const m = dash * worn * (1 - rep * 0.4); r = lerp(r, 0.78, m); g = lerp(g, 0.62, m); b = lerp(b, 0.12, m) }
       // edge lines
       if (Math.abs(Math.abs(d) - 3.45) < 0.06) { const m = worn * 0.8 * (0.5 + 0.5 * N.noise(u * 40, v * 60, 0, 60)); r = lerp(r, 0.8, m); g = lerp(g, 0.8, m); b = lerp(b, 0.78, m) }
+      const wob = 0.012 * N.noise(u * 8, v * 30, 0, 30)
+      const seam = Math.max(1 - smooth(0.0, 0.006, Math.abs(((v + wob) % 1) - 0.3)), 1 - smooth(0.0, 0.005, Math.abs(((v * 2 + 0.2 * N.noise(u * 5, v * 9, 0, 9)) % 1) - 0.62)) * 0.6 * smooth(0.5, 0.8, N.noise(u * 4 + 2, v * 4, 0, 4) + 0.5))
+      r = lerp(r, 0.04, seam * 0.8); g = lerp(g, 0.04, seam * 0.8); b = lerp(b, 0.045, seam * 0.8)
       o[0] = r; o[1] = g; o[2] = b; o[3] = 0.78 - 0.18 * tr + 0.15 * (sp > 0.6 ? 1 : 0)
     },
   })
@@ -101,6 +104,29 @@ export function build() {
   })
   const rockMat = groundMaterial(rock, { key: 'sb-rock', tri: true, tile: 5, normalScale: 1.1, envMapIntensity: 0.7, spec: 0.4, edge: [0, 0, 60, 290], edgeAdd: 700 })
 
+  const cutRock = bakeSurface({
+    size: 1024, tile: 5, normalGain: 1.8,
+    height: (u, v) => {
+      const warp = 0.04 * N.fbm(u * 3, v * 2, 3, 3, 2)
+      const bands = 14, vv = (v + warp) * bands, f = vv - Math.floor(vv)
+      const step = 0.05 * Math.pow(f, 0.6) - 0.02 * Math.pow(1 - f, 3)
+      const joint = Math.pow(N.ridged(u * 7 + 3, v * 1.5, 3, 7, 2), 5) * -0.1
+      const jag = 0.05 * N.ridged(u * 5, v * 7, 3, 5, 7)
+      return step + joint + jag + 0.008 * N.noise(u * 90, v * 90, 90, 90) + 0.003 * N.noise(u * 260, v * 260, 260, 260)
+    },
+    color: (u, v, h, cav, slope, o) => {
+      const warp = 0.04 * N.fbm(u * 3, v * 2, 3, 3, 2), bi = Math.floor((v + warp) * 14), bh = h2(bi, 5, 2), f = ((v + warp) * 14) % 1
+      const n = N.fbm(u * 6, v * 6, 4, 6, 6), fine = N.noise(u * 200, v * 200, 200, 200)
+      let k = 0.27 + 0.16 * (bh - 0.5) + 0.1 * n + 0.05 * fine + 2.4 * cav + 0.1 * f
+      let r = k * (1.0 + 0.06 * bh), g = k * 0.98, b = k * (0.93 - 0.06 * bh)
+      const crack = Math.pow(N.ridged(u * 7 + 3, v * 1.5, 3, 7, 2), 5)
+      r *= 1 - 0.7 * crack; g *= 1 - 0.7 * crack; b *= 1 - 0.7 * crack
+      const lich = smooth(0.72, 0.9, N.noise(u * 14 + 5, v * 14, 14, 14)); r = lerp(r, 0.55, lich * 0.4); g = lerp(g, 0.42, lich * 0.4); b = lerp(b, 0.1, lich * 0.4)
+      const streak = smooth(0.55, 0.9, N.noise(u * 12, v * 1.2, 12, 1)) * 0.35; r *= 1 - streak; g *= 1 - streak; b *= 1 - streak
+      o[0] = r; o[1] = g; o[2] = b; o[3] = 0.92
+    },
+  })
+  const cutMat = groundMaterial(cutRock, { key: 'sb-cut', tri: true, tile: 5, normalScale: 1.5, envMapIntensity: 0.7, spec: 0.4, edge: [0, 0, 60, 290], edgeAdd: 700 })
   // ---------------- geometry sweeps (valley slope, cut wall, shoulders, road)
   const cs = (s) => [xc(s), s]
   const tint = (d, z, c) => {
@@ -120,7 +146,7 @@ export function build() {
       ss: S_ARR, ds, cs, lateral: true, y: (s, d) => H(d, s),
       uv: (s, d, px, pz) => [px / 5, pz / 5], col: (s, d, c) => tint(d, s, c),
     })
-    const m = new THREE.Mesh(g, rockMat); m.receiveShadow = m.castShadow = true; m.frustumCulled = false; return m
+    const m = new THREE.Mesh(g, sign > 0 ? cutMat : rockMat); m.receiveShadow = m.castShadow = true; m.frustumCulled = false; return m
   }
   root.add(outer(-1), outer(1))
   const shoulderV = new THREE.Mesh(sweepGeometry({ ss: S_ARR, ds: [-SH_V, -4.6, -4.2, -3.9, -RW], cs, lateral: true, y: (s, d) => H(d, s), uv: (s, d) => [d / 1.2, s / 1.2], col: (s, d, c) => { const k = 0.85 + 0.3 * N.fbm(s * 0.3, d * 0.5, 3); c[0] = c[1] = c[2] = k } }), gravelMat)
@@ -147,7 +173,7 @@ export function build() {
     d.rotation.order = 'YXZ'
     d.rotation.y = Math.atan2(dxc(z), 1); d.rotation.x = -Math.atan(dyr(z))
     d.rotation.z = post ? (rr() - 0.5) * 0.03 : 0
-    const k = 0.8 + 0.3 * rr(); c.setRGB(k, k * (0.98 - 0.06 * rr()), k * (0.96 - 0.1 * rr())); return true
+    const k = 0.8 + 0.3 * rr(); const rust = rr() < 0.35 ? 0.35 + rr() * 0.4 : 0; c.setRGB(k * (1 - rust * 0.1 + rust * 0.25), k * (0.98 - 0.06 * rr() - rust * 0.45), k * (0.96 - 0.1 * rr() - rust * 0.7)); return true
   }
   const rails = scatter(railGeo, railMat, nSeg, (i, d, c) => placeRail(i, d, c, false), { cast: true })
   const posts = scatter(postGeo, postMat, nSeg, (i, d, c) => placeRail(i, d, c, true), { cast: true })
@@ -181,12 +207,41 @@ export function build() {
     const g = 0.22 + tr() * 0.25; c.setRGB(g, g * 0.95, g * 0.88); return true
   }))
 
+  // ---------------- cut-wall ledges, overhang slabs, scrub on ledges, rock-fall at the foot
+  const slabGeo = rockGeometry(N, { seed: 12, detail: 2, rough: 0.5, flat: 0.45, strata: 0.5, stretch: [1.4, 1, 1], base: [0.3, 0.26, 0.2], hi: [0.62, 0.55, 0.45] })
+  const slabMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, envMapIntensity: 0.6 })
+  const ledgeSpots = []
+  const lr = mulberry32(61)
+  root.add(scatter(slabGeo, slabMat, 150, (i, d) => {
+    const z = -75 + lr() * 190, t = 0.8 + Math.pow(lr(), 1.2) * 14, dd = SH_C + t
+    const y = H(dd, z)
+    const s = 0.7 + lr() * 1.6
+    d.position.set(xc(z) + dd - s * 0.35, y + 0.15, z); d.rotation.set((lr() - 0.5) * 0.15, lr() * 6, (lr() - 0.5) * 0.2); d.scale.set(s * 1.5, s * 0.5, s * 1.1)
+    if (lr() < 0.6) ledgeSpots.push([xc(z) + dd - s * 0.35, y + 0.15 + s * 0.2, z])
+  }, { cast: true }))
+  const scrubGeo = bladeClump({ blades: 20, h: 0.5, hVar: 0.6, w: 0.02, spread: 0.1, lean: 0.9, seed: 14, base: [0.07, 0.08, 0.03], tip: [0.5, 0.5, 0.2] })
+  const sMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide })
+  const swu2 = windPatch(sMat, { amp: 0.14, speed: 1.8, dir: [-0.7, 0.5], key: 'sb-ledge-scrub', height: 0.5 })
+  root.add(scatter(scrubGeo, sMat, Math.max(1, ledgeSpots.length), (i, d) => { const p = ledgeSpots[i] || [0, -50, 0]; d.position.set(...p); d.rotation.y = lr() * 6; const k = 0.8 + lr() * 1.3; d.scale.set(k, k, k) }, { cast: true }))
+  const fallGeo = rockGeometry(N, { seed: 22, detail: 1, rough: 0.5, flat: 0.8, base: [0.22, 0.2, 0.17], hi: [0.55, 0.5, 0.42] })
+  root.add(scatter(fallGeo, bMat, 420, (i, d) => {
+    const z = -78 + lr() * 195, dd = SH_C + 0.05 + Math.pow(lr(), 2.2) * 5, s = 0.03 + Math.pow(lr(), 3) * 0.4
+    d.position.set(xc(z) + dd, H(dd, z) + s * 0.1, z); d.rotation.set(lr() * 6, lr() * 6, lr() * 6); d.scale.set(s * 1.2, s * 0.8, s)
+  }, { cast: true }))
+  // bolts on the rail (instanced), rust streaks via colour
+  const boltGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.03, 6); boltGeo.rotateZ(Math.PI / 2)
+  const boltMat = new THREE.MeshStandardMaterial({ color: 0x5a4a3a, roughness: 0.6, metalness: 0.7 })
+  root.add(scatter(boltGeo, boltMat, nSeg * 6, (i, d) => {
+    const seg = Math.floor(i / 6), k = i % 6, z0 = -80 + seg * 4 + 2, z = z0 - 1.9 + k * 0.76 + (k > 2 ? 0 : 0)
+    const dd = -SH_V + 0.45 - 0.012
+    d.position.set(xc(z) + dd - 0.02, H(dd, z) + 0.6, z); d.rotation.order = 'YXZ'; d.rotation.y = Math.atan2(dxc(z), 1); d.rotation.x = -Math.atan(dyr(z))
+  }, { cast: false }))
   // ---------------- valley mist drifting up the slope, dust motes
   const mist = driftPoints({ count: 420, area: [180, 40, 220], center: [-80, -25, 30], wind: [-0.6, 0, 0.9], rise: 0.35, size: 9, color: [0.82, 0.88, 0.95], opacity: 0.075, seed: 3, swirl: 0.5, key: 'sb-mist' })
   const motes = driftPoints({ count: 700, area: [30, 4, 60], center: [0, yr(10), 10], wind: [-0.8, 0.1, 0.7], size: 0.011, color: [1.0, 0.85, 0.65], opacity: 0.5, seed: 7, swirl: 0.7, key: 'sb-mote' })
   root.add(mist, motes)
 
-  const update = (t) => { wu.uTime.value = t; mist.userData.u.uTime.value = t; motes.userData.u.uTime.value = t }
+  const update = (t) => { wu.uTime.value = t; swu2.uTime.value = t; mist.userData.u.uTime.value = t; motes.userData.u.uTime.value = t }
   return { root, heightAt, update, riding: [0, 0, -1], camHint: { pos: [-0.9, 1.5, -10], look: [-0.6, 0.55, 14], fov: 34 }, sun: { half: 24 }, info: { centreX: 'xc(z)=' + '5.5sin(.022z+.3)+2.5sin(.057z+1)-const', valley: '-X', cut: '+X', grade: '5% down toward -Z' } }
 }
 

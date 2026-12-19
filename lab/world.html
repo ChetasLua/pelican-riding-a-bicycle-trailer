@@ -7,6 +7,7 @@
 import * as THREE from 'three'
 import { Stage } from '/src/core/stage.js'
 import { WORLDS } from '/src/core/worlds.js'
+import { prepareProbe, calibrate, createGround } from '/src/core/ground.js'
 try {
   const q = new URLSearchParams(location.search)
   const id = q.get('world') || 'ember'
@@ -15,11 +16,17 @@ try {
   if (q.has('scale')) WORLDS[id].scale = +q.get('scale')
   if (q.has('anchor')) WORLDS[id].anchor = q.get('anchor').split(',').map(Number)
   await stage.loadWorld(id)
+  let G = null
+  if (q.has('terrain')) { await prepareProbe(stage, id); calibrate(stage, id) }
   const v = (k, d) => new THREE.Vector3(...(q.get(k) || d).split(',').map(Number))
   const cam = stage.camera
   cam.fov = +(q.get('fov') || 35); cam.updateProjectionMatrix()
-  cam.position.copy(v('pos', '0,1.4,-6')); cam.lookAt(v('look', '0,1,0'))
   const scene = new THREE.Scene()
+  if (q.has('terrain')) { G = createGround(stage, id, { size: 80, step: 0.25 }); scene.add(G.root); for (let i = 0; i < 60; i++) G.track(Math.sin(i * 0.15) * 0.3, -i * 0.12, 0, 0.05, 0.8); G.foot(1.2, -1, 0.3); G.foot(1.0, -1.4, 0.3); G.stamp(-1.5, -2, 0.45, 0.9); G.update() }
+  const hAt = G ? G.heightAt : () => 0
+  const cp = v('pos', '0,1.4,-6'), lk = v('look', '0,1,0')
+  cp.y += hAt(cp.x, cp.z); lk.y += hAt(lk.x, lk.z)
+  cam.position.copy(cp); cam.lookAt(lk)
   const w = WORLDS[id]
   scene.fog = new THREE.FogExp2(0x888888, +(q.get('fog') || w.fog))
   scene.environment = stage.envFor(id)
@@ -27,7 +34,12 @@ try {
   sun.position.set(...w.sun).multiplyScalar(20); sun.castShadow = true
   sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.1, far: 60 })
   scene.add(sun, sun.target)
-  if (!q.has('bare')) {
+  if (G) {
+    const mk = (geo, mat, x, z, y) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, hAt(x, z) + y, z); m.castShadow = true; scene.add(m) }
+    mk(new THREE.CapsuleGeometry(0.25, 0.55, 8, 16), new THREE.MeshStandardMaterial({ color: '#f2efe8', roughness: 0.6 }), 0, 0, 0.53)
+    mk(new THREE.SphereGeometry(0.35, 32, 24), new THREE.MeshStandardMaterial({ color: '#fff', roughness: 0.05, metalness: 1 }), 1.2, 0.6, 0.35)
+  }
+  if (!q.has('bare') && !G) {
     const g = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: q.get('ground') || '#b88a5a', roughness: 0.95 }))
     g.rotation.x = -Math.PI / 2; g.receiveShadow = true; scene.add(g)
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.5, 48, 32), new THREE.MeshStandardMaterial({ color: '#eeeeee', roughness: 0.4, metalness: 0 }))

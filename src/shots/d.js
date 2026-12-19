@@ -15,6 +15,7 @@ const sm = (t, a, b) => smooth(rng(t, a, b))
 const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x) }
 const noise1 = (t, seed = 0) => { const i = Math.floor(t), f = t - i, u = f * f * (3 - 2 * f); return lerp(hash(i + seed * 57.3), hash(i + 1 + seed * 57.3), u) * 2 - 1 }
 const v3 = (x = 0, y = 0, z = 0) => new V3(x, y, z)
+const v4 = () => new THREE.Vector4()
 const env = (t, t0, rise, fall) => (t < t0 ? 0 : t < t0 + rise ? (t - t0) / rise : Math.exp(-(t - t0 - rise) / fall)) // fast attack, exp decay
 const mulberry32 = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
 const PRE = 1.4 // seconds of warm-up a rider runs before shot time 0, so the first frame has a settled lean
@@ -134,12 +135,14 @@ function uniDry(c, v0, dur = 8) { const u = uniInit(c, c.th0 ?? 0.15, v0), h = 1
 
 // ---- kinematic mover (NANO's trike): same interface as the bike sim, no balance
 function createKinSim(path, lat, speed, ground, o = {}) {
-  const R = o.wheelRadius ?? 0.16, L = o.wheelbase ?? 0.4
+  const R = o.wheelRadius ?? 0.16, L = o.wheelbase ?? 0.4, gear = o.gear ?? 1
   const S = { x: 0, y: 0, z: 0, yaw: path.yaw, pitch: 0, lean: 0, leanRate: 0, steer: 0, speed: 0, crank: 0, wheelF: 0, wheelR: 0, bumpY: 0, bumpV: 0, pitchBump: 0, fallen: false, clunk: 0, time: 0, roundness: 1, yawRate: 0 }
+  let yawPrev = null
   const sim = {
     state: S,
-    reset(st = {}) { Object.assign(S, st) },
+    reset(st = {}) { Object.assign(S, st); yawPrev = null },
     step(dt, inp) {
+      if (!(dt > 0)) return
       S.time += dt
       const t = S.time + (o.t0 || 0)
       S.speed = speed(t)
@@ -147,16 +150,23 @@ function createKinSim(path, lat, speed, ground, o = {}) {
       const l0 = lat(s, t), l1 = lat(s + 0.5, t)
       path.pos(s, l0, _pp); S.x = _pp.x; S.z = _pp.z
       const dyaw = Math.atan2(l1 - l0, 0.5)
-      S.yaw = path.yaw + dyaw // lat is measured to the left: yaw grows when the path bends left
+      S.yaw = path.yaw + dyaw
       S.steer = clamp(dyaw * 2, -0.5, 0.5)
-      const a = ground(S.x - Math.sin(S.yaw) * L / 2, S.z - Math.cos(S.yaw) * L / 2).y, b = ground(S.x + Math.sin(S.yaw) * L / 2, S.z + Math.cos(S.yaw) * L / 2).y
+      if (yawPrev === null) yawPrev = S.yaw
+      S.yawRate = (S.yaw - yawPrev) / dt; yawPrev = S.yaw
+      const fx = Math.sin(S.yaw), fz = Math.cos(S.yaw)
+      const a = ground(S.x - fx * L / 2, S.z - fz * L / 2).y, b = ground(S.x + fx * L / 2, S.z + fz * L / 2).y
       S.y = (a + b) / 2; S.pitch = Math.atan2(b - a, L)
-      S.wheelF += (S.speed / R) * dt; S.wheelR = S.wheelF; S.crank = S.wheelF
+      // lean: spring toward the balanced lean for this turn (leans into it), kickable through leanRate
+      const target = o.lean === false ? 0 : -Math.atan(clamp(S.speed * S.yawRate, -6, 6) / 9.81)
+      S.leanRate += (-90 * (S.lean - target) - 12 * S.leanRate) * dt; S.lean += S.leanRate * dt
+      S.wheelF += (S.speed / R) * dt; S.wheelR = S.wheelF; S.crank += (S.speed / R / gear) * dt
     },
     applyTo(target) {
       const obj = target.object || target
       obj.position.set(S.x, S.y, S.z)
-      _q1.setFromAxisAngle(_AXy, S.yaw); _q2.setFromAxisAngle(_AXx, -S.pitch); _q1.multiply(_q2); obj.quaternion.copy(_q1)
+      _q1.setFromAxisAngle(_AXy, S.yaw); _q2.setFromAxisAngle(_AXx, -S.pitch); _q1.multiply(_q2)
+      _q2.setFromAxisAngle(_AXz, S.lean); _q1.multiply(_q2); obj.quaternion.copy(_q1)
       target.set?.({ steer: S.steer, crank: S.crank, wheelF: S.wheelF, wheelR: S.wheelR })
     },
   }
@@ -425,7 +435,12 @@ function cutCam(cuts, k) {
     }
   }
 }
-const aimAt = (k, cam, p, tg, fov) => k.kit.aim(cam, p, tg, fov)
+const DBG = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('dcam') : null
+let CURSET = null
+const aimAt = (k, cam, p, tg, fov) => {
+  if (CURSET) { const gy = CURSET.heightAt(p[0], p[2]) + 0.55; if (p[1] < gy) p = [p[0], gy, p[2]] }
+  k.kit.aim(cam, p, tg, fov)
+}
 // shake amplitude from a list of impacts [t, amp, decay]
 const shakeOf = (list) => (t) => { let a = 0; for (const [t0, amp, dec] of list) if (t >= t0) a += amp * Math.exp(-(t - t0) * (dec ?? 7)); return a }
 const flashOf = (list) => (t) => { let a = 0; for (const [t0, amp, dec] of list) if (t >= t0) a += amp * Math.exp(-(t - t0) * (dec ?? 14)); return Math.min(1.2, a) }
@@ -445,101 +460,213 @@ function promptEdit(o, t, base, oldTail, newTail, t0, opts = {}) {
   return tType + (newTail.length) * ty
 }
 
-// ================================================================ the shared chase (D01..D03)
+// ================================================================ real-terrain helpers (v2)
+// The caldera/rift/ember floors are the real landscape: steep and rough. Find a corridor with the gentlest ground heading roughly +Z.
+const CORR = {}
+function findCorridor(set, o = {}) {
+  const L = o.L ?? 76, ex = o.exclude || [], R = o.R ?? 84, amax = o.amax ?? 35, want = o.grade ?? -0.2
+  let best = null
+  for (let z = -R; z <= R; z += 6) for (let x = -R; x <= R; x += 6) {
+    if (ex.some((e) => Math.hypot(e.ox - x, e.oz - z) < 40)) continue
+    for (let a = -amax; a <= amax; a += 10) {
+      const th = a * Math.PI / 180, fx = Math.sin(th), fz = Math.cos(th), lx = fz, lz = -fx
+      let n = 0, ms = 0, mh = 0, num = 0, den = 0, nl = 0, dl = 0
+      const pts = []
+      for (let u = 0; u <= L; u += 4) for (let l = -3; l <= 3; l += 3) { const h = set.heightAt(x + fx * u + lx * l, z + fz * u + lz * l); pts.push([u, l, h]); ms += u; mh += h; n++ }
+      ms /= n; mh /= n
+      for (const q of pts) { num += (q[0] - ms) * (q[2] - mh); den += (q[0] - ms) ** 2; nl += q[1] * (q[2] - mh); dl += q[1] * q[1] }
+      const g = num / den, gl = nl / dl
+      let r = 0; for (const q of pts) r += (q[2] - mh - g * (q[0] - ms) - gl * q[1]) ** 2
+      r = Math.sqrt(r / n)
+      const score = r * 1.4 + Math.abs(gl) * 0.7 + Math.abs(g - want) * 0.5 + (g > 0.05 ? g * 4 : 0)
+      if (!best || score < best.score) best = { ox: x, oz: z, yaw: th, g, gl, r, score }
+    }
+  }
+  return best
+}
+function corridorPick(set, world, idx, L) {
+  const picks = (CORR[world + L] ||= [])
+  while (picks.length <= idx) picks.push(findCorridor(set, { L, exclude: picks }))
+  return picks[idx]
+}
+// tyre heat decals: quads on the ground that glow orange and cool to black (pure function of birth time)
+class GlowTrail {
+  constructor(scene, n = 1300, life = 3.4) {
+    this.n = n; this.life = life; this.births = new Float32Array(n).fill(-99); this.i = 0
+    const g = new THREE.PlaneGeometry(0.13, 0.6); g.rotateX(-Math.PI / 2)
+    this.mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+    this.mesh = new THREE.InstancedMesh(g, this.mat, n); this.mesh.frustumCulled = false; this.mesh.renderOrder = 3
+    this.mesh.setColorAt(0, new THREE.Color(0, 0, 0))
+    this.m = new THREE.Matrix4(); this.q = new Q4(); this.q2 = new Q4(); this.c = new THREE.Color(); this.zero = new THREE.Matrix4().makeScale(0, 0, 0)
+    for (let i = 0; i < n; i++) this.mesh.setMatrixAt(i, this.zero)
+    scene.add(this.mesh)
+  }
+  reset() { this.births.fill(-99); this.i = 0; for (let i = 0; i < this.n; i++) this.mesh.setMatrixAt(i, this.zero); this.mesh.instanceMatrix.needsUpdate = true }
+  add(s, x, y, z, yaw, nrm) {
+    const i = this.i++ % this.n
+    this.births[i] = s
+    this.q.setFromUnitVectors(_AXy, nrm); this.q2.setFromAxisAngle(_AXy, yaw); this.q.multiply(this.q2)
+    this.m.compose(_e.set(x, y + 0.035, z), this.q, _d.set(1, 1, 1)); this.mesh.setMatrixAt(i, this.m)
+    this.mesh.instanceMatrix.needsUpdate = true
+  }
+  update(s) {
+    for (let i = 0; i < this.n; i++) {
+      const a = s - this.births[i]
+      if (a < 0 || a > this.life) { this.mesh.setColorAt(i, this.c.setRGB(0, 0, 0)); continue }
+      const e = Math.exp(-a * 1.5)
+      this.mesh.setColorAt(i, this.c.setRGB(2.8 * e, 0.9 * e * e, 0.15 * e * e * e))
+    }
+    this.mesh.instanceColor.needsUpdate = true
+  }
+  dispose() { this.mesh.geometry.dispose(); this.mat.dispose() }
+}
+const _n = v3()
+// tyre marks + heat + spray for a rider (called every few steps)
+function tyreFx(set, r, s, fx) {
+  if (r.mode !== 'bike') return
+  const S = r.sim.state, f = Math.sin(S.yaw), g = Math.cos(S.yaw)
+  for (const d of [-0.42, 0.42]) {
+    const x = S.x + f * d, z = S.z + g * d, y = set.heightAt(x, z)
+    set.ground?.track(x, z, S.yaw, 0.05, 0.62)
+    if (fx.glow) { set.normalAt(x, z, _n); fx.glow.add(s, x, y, z, S.yaw, _n) }
+  }
+  if (fx.dust) emitAt(fx.dust, s, S.x - f * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - g * 0.45, -f * 0.2, 0.8, -g * 0.2, 3, { vel: v3(f * S.speed * 0.18, 0, g * S.speed * 0.18), size: 1.4, spread: 1.0 })
+  if (fx.embers) emitAt(fx.embers, s, S.x - f * 0.4, set.heightAt(S.x, S.z) + 0.1, S.z - g * 0.4, 0, 1, 0, 1, { vel: v3(f * S.speed * 0.1, 0, g * S.speed * 0.1), speed: 0.8, spread: 0.9 })
+}
+function underLight(scene, color = 0xff5a14) { const L = new THREE.PointLight(color, 0, 5.5, 2); scene.add(L); return L }
+function tameGold(r) { // OVERFIT's gold vector lines blow out at distance: scale their colour with camera distance
+  const list = []
+  r.pel.object.traverse((o) => { const m = o.material; if (m && m.isMeshBasicMaterial && m.color && m.color.r > 1.5 && !list.some((e) => e.m === m)) list.push({ m, base: m.color.clone() }) })
+  return (camPos) => { const d = camPos.distanceTo(r.pos), kk = 1 - 0.7 * smooth(rng(d, 3.5, 14)); for (const e of list) e.m.color.copy(e.base).multiplyScalar(kk) }
+}
+
+// ================================================================ the shared chase (D01..D03, D05)
 function chase(k, shot, o) {
   const { kit } = k
   const scene = new THREE.Scene()
   const set = k.sets.buildSet(shot.world, scene, {})
+  CURSET = set
+  softShadow(set)
   const L = layout(set)
-  const path = new Path(o.ox ?? 0, o.oz ?? 32, L.yaw)
-  const lights = kit.worldLights(k.stage, scene, shot.world, { focus: [0, 0, path.oz - 20], shadowSize: o.shadowSize ?? 7, hemi: o.hemi ?? 1.0, sun: o.sun ?? 3.3, sunDir: o.sunDir, sky: 0xa9bde8, groundColor: 0x5a4538 })
-  lights.sun.color.lerp(new THREE.Color(1, 1, 1), o.sunWhite ?? 0.8)
-  const clock = o.clock || IDENT_CLOCK
+  let path
+  if (o.corr !== undefined && set.ground) { const c = corridorPick(set, shot.world, o.corr, o.L ?? 76); path = new Path(c.ox, c.oz, c.yaw); path.cor = c } else path = new Path(o.ox ?? 0, o.oz ?? 32, L.yaw)
+  const mid0 = path.pos((o.L ?? 76) * 0.5, 0, v3())
+  const lights = kit.worldLights(k.stage, scene, shot.world, { focus: [mid0.x, set.heightAt(mid0.x, mid0.z), mid0.z], shadowSize: o.shadowSize ?? 8, hemi: o.hemi ?? 0.9, sun: o.sun ?? 3.2, sunDir: o.sunDir, sky: 0xdde6f7, groundColor: 0x6a625a })
+  lights.sun.color.lerp(new THREE.Color(1, 1, 1), o.sunWhite ?? 0.9)
+  const kin = o.kin === false ? null : { wheelRadius: 0.25, wheelbase: 0.85, gear: 2 }
   const pel = new Rider(k, scene, set, {
     variant: 'hero', seed: 1, bike: 'kid', nano: o.nano !== false, uni: o.pelUni, path, s0: o.pelS0 ?? 0, lat: o.pelLat, speed: o.pelSpeed, skill: o.pelSkill, maxSpeed: 15, accel: 8,
-    style: o.pelStyle, nstyle: o.nanoStyle,
+    style: o.pelStyle, nstyle: o.nanoStyle, kin,
   })
   const ov = new Rider(k, scene, set, {
     variant: 'overfit', seed: 2, bike: 'gold', path, s0: o.ovS0 ?? 0, lat: o.ovLat, speed: o.ovSpeed, skill: o.ovSkill, maxSpeed: 15, accel: 8,
-    style: o.ovStyle, uni: o.ovUni,
+    style: o.ovStyle, uni: o.ovUni, kin,
   })
   ov.pel.setPouchGlow?.(0.55)
-  return { scene, set, L, path, lights, pel, ov, clock }
+  const tame = tameGold(ov)
+  const blobs = new Blobs(scene, 4)
+  const shade = () => { blobs.place(0, set, pel.pos.x, pel.pos.z, pel.mode === 'uni' ? pel.u.yaw : pel.sim.state.yaw, 0.9, 1.9, true); blobs.place(1, set, ov.pos.x, ov.pos.z, ov.mode === 'uni' ? ov.u.yaw : ov.sim.state.yaw, 0.9, 1.9, ov.pel.object.visible) }
+  return { scene, set, L, path, lights, pel, ov, tame, shade }
 }
+function softShadow(set, op = 0.22) { // the terrain shadow catcher reads as black domes on steep real ground: hide it, ground characters with blob shadows instead
+  set.root.traverse((o) => { if (o.material && o.material.isShadowMaterial) { o.material.opacity = op; if (set.id !== 'ember') o.visible = false } })
+}
+class Blobs {
+  constructor(scene, n) {
+    const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 2, 32, 32, 31)
+    gr.addColorStop(0, 'rgba(0,0,0,0.6)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.3)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64)
+    this.tex = new THREE.CanvasTexture(c)
+    this.geo = new THREE.PlaneGeometry(1, 1); this.geo.rotateX(-Math.PI / 2)
+    this.mat = new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 })
+    this.m = []; for (let i = 0; i < n; i++) { const m = new THREE.Mesh(this.geo, this.mat); m.renderOrder = 2; m.visible = false; m.frustumCulled = false; scene.add(m); this.m.push(m) }
+    this.q = new Q4(); this.q2 = new Q4(); this.nn = v3()
+  }
+  place(i, set, x, z, yaw, sx, sz, on = true) {
+    const m = this.m[i]; m.visible = on; if (!on) return
+    set.normalAt(x, z, this.nn); this.q.setFromUnitVectors(_AXy, this.nn); this.q2.setFromAxisAngle(_AXy, yaw); this.q.multiply(this.q2)
+    m.quaternion.copy(this.q); m.position.set(x, set.heightAt(x, z) + 0.04, z); m.scale.set(sx, 1, sz)
+  }
+  dispose() { this.geo.dispose(); this.mat.dispose(); this.tex.dispose() }
+}
+const atPFv = (path, set, base, f, l, up) => { const a = atPF(path, set, base, f, l, up); return _atw.set(a[0], a[1], a[2]) }
+const _atw = v3()
+// frame helpers: world position at `f` ahead and `l` to the left of base (x,z), `up` metres above the ground there
+const atPF = (path, set, base, f, l, up) => { const x = base.x + path.fx * f + path.lx * l, z = base.z + path.fz * f + path.lz * l; return [x, set.heightAt(x, z) + up, z] }
 
-// ============================================================ D01 — SLAM: the race, side by side over the lava plain
+
+// ============================================================ D01 — SLAM: the race, side by side, down the real caldera slope
+const D01_V = 11.5
 const D01_LAVA = [
-  { t: 0.12, x: 6.4, ahead: 7, h: 8, w: 0.7, dur: 1.2, n: 60 },
-  { t: 0.9, x: -7.5, ahead: 8, h: 7, w: 0.6, dur: 1.1, n: 50 },
-  { t: 1.55, x: 7.0, ahead: 8, h: 9, w: 0.75, dur: 1.2, n: 60 },
-  { t: 2.5, x: -5.5, ahead: 8, h: 8, w: 0.7, dur: 1.1, n: 55 },
-  { t: 3.35, x: 6.5, ahead: 8, h: 9, w: 0.8, dur: 1.2, n: 60 },
-  { t: 4.45, x: 0.4, ahead: 13, h: 12, w: 1.1, dur: 1.4, n: 80 },
+  { t: 0.12, a: 9, l: -7, h: 8, w: 0.7, dur: 1.2, n: 60 }, { t: 0.9, a: 9, l: 8, h: 7, w: 0.6, dur: 1.1, n: 50 },
+  { t: 1.55, a: 9, l: -7.5, h: 9, w: 0.75, dur: 1.2, n: 60 }, { t: 2.5, a: 9, l: 7, h: 8, w: 0.7, dur: 1.1, n: 55 },
+  { t: 3.35, a: 9, l: -7, h: 9, w: 0.8, dur: 1.2, n: 60 }, { t: 4.45, a: 14, l: 0.4, h: 12, w: 1.1, dur: 1.4, n: 80 },
 ]
 export const D01 = {
   events: [
     { t: 0.0, type: 'impact', gain: 1.0 }, { t: 0.0, type: 'wind', dur: 5, gain: 0.55 }, { t: 0.04, type: 'whoosh', dur: 1.2, gain: 0.7 },
-    { t: 0.16, type: 'lava', dur: 1.0, gain: 0.8, pan: 0.5 }, { t: 0.94, type: 'lava', dur: 0.9, gain: 0.7, pan: -0.5 },
-    { t: 1.35, type: 'whoosh', dur: 0.7, gain: 0.6, pan: 0.3 }, { t: 1.6, type: 'lava', dur: 1.0, gain: 0.9, pan: 0.6 },
-    { t: 2.55, type: 'lava', dur: 0.9, gain: 0.8, pan: -0.4 }, { t: 2.7, type: 'whoosh', dur: 0.8, gain: 0.55, pan: -0.2 },
-    { t: 3.4, type: 'lava', dur: 1.0, gain: 0.8, pan: 0.5 }, { t: 3.85, type: 'chain', gain: 0.45, pan: -0.3 },
+    { t: 0.16, type: 'lava', dur: 1.0, gain: 0.8, pan: -0.5 }, { t: 0.94, type: 'lava', dur: 0.9, gain: 0.7, pan: 0.5 },
+    { t: 1.35, type: 'whoosh', dur: 0.7, gain: 0.6, pan: 0.3 }, { t: 1.6, type: 'lava', dur: 1.0, gain: 0.9, pan: -0.6 },
+    { t: 2.55, type: 'lava', dur: 0.9, gain: 0.8, pan: 0.4 }, { t: 2.7, type: 'whoosh', dur: 0.8, gain: 0.55, pan: -0.2 },
+    { t: 3.4, type: 'lava', dur: 1.0, gain: 0.8, pan: -0.5 }, { t: 3.85, type: 'chain', gain: 0.45, pan: -0.3 },
     { t: 4.5, type: 'lava', dur: 1.3, gain: 1.0, pan: 0 }, { t: 4.5, type: 'thud', gain: 0.8 },
   ],
   build(k, shot) {
     let C = null
     const pelLat = (s) => -1.4 + 0.9 * Math.sin((TAU * s) / 44 + 0.2)
     const ovLat = (s) => 1.4 + 0.9 * Math.sin((TAU * s) / 44 + 0.7)
-    const pelSpeed = (t) => 11.4 + 0.5 * Math.sin(t * 1.3)
-    const ovSpeed = (t) => 11.7 + 0.9 * Math.sin(t * 0.9 + 0.5) + 0.5 * sm(t, 3.2, 4.4)
+    const pelSpeed = (t) => D01_V + 0.5 * Math.sin(t * 1.3)
+    const ovSpeed = (t) => D01_V + 0.2 + 0.9 * Math.sin(t * 0.9 + 0.5) + 0.5 * sm(t, 3.2, 4.4)
     C = chase(k, shot, {
-      oz: 38, pelLat, ovLat, pelSpeed, ovSpeed, pelS0: 0, ovS0: 0.6,
+      corr: 0, L: 76, pelLat, ovLat, pelSpeed, ovSpeed, pelS0: 16, ovS0: 16.6,
       pelStyle(s, r) { r.emo = { anger: 0.55, joy: 0.15 + 0.3 * sm(s, 1.5, 3) }; r.crouch = 0.15 },
       nanoStyle(s, r) { r.nemo = { joy: 0.7, shock: 0.25 * sm(s, 3.9, 4.5) }; if (C) r.nlookAt(C.ov.pos, 1.0); r.nwing = { L: { spread: 0.4, raise: 0.4 + 0.3 * Math.sin(s * 9), flap: 0 }, R: { spread: 0.4, raise: 0.4 + 0.3 * Math.sin(s * 9 + 1), flap: 0 } } },
       ovStyle(s, r) { r.emo = { smug: 0.8, anger: 0.2 * sm(s, 3.5, 4.4) }; if (C && s > 3.7) r.lookAt(C.pel.pos, 1.1); else r.lookAt(null) },
     })
-    const { scene, set, pel, ov } = C
-    const sparks = mkParticles(k, scene, set, 'sparks', 700, 3), dust = mkParticles(k, scene, set, 'dust', 500, 4)
-    if (dust) dust.tint.set(0.22, 0.2, 0.21)
-    const lavaList = D01_LAVA.map((b) => ({ ...b, z: 38 - 11.5 * b.t - b.ahead }))
+    const { scene, set, pel, ov, path } = C
+    const sparks = mkParticles(k, scene, set, 'sparks', 700, 3), dust = mkParticles(k, scene, set, 'dust', 700, 4), embers = mkParticles(k, scene, set, 'embers', 500, 9)
+    if (dust) dust.tint.set(0.2, 0.18, 0.18)
+    const glow = new GlowTrail(scene)
+    const uL = [underLight(scene), underLight(scene)]
+    const lavaList = D01_LAVA.map((b) => { const p = path.pos(16 + D01_V * b.t + b.a, b.l, v3()); return { ...b, x: p.x, z: p.z } })
     const geys = new Geysers(k, scene, set, lavaList)
     const script = new Script(lavaList.map((b) => [b.t, (s) => geys.burst(s, b)]))
     const mid = v3()
+    const A = (b, f, l, up) => atPF(path, set, b, f, l, up)
+    const camCuts = cutCam([
+      { t1: 1.35, shake: shakeOf([[0, 0.02, 4]]), f(t, u, cam) { aimAt(k, cam, A(mid, -lerp(3.8, 2.8, smooth(u)), lerp(2.6, 1.0, u), 0.5 + 0.2 * u), A(mid, 3, 0, 1.0), lerp(46, 40, u)) } },
+      { t1: 2.7, f(t, u, cam) { aimAt(k, cam, A(mid, -lerp(1.5, 3.2, u), -lerp(4.6, 3.8, u), 0.9 + 0.3 * u), A(mid, 0.5, 0, 1.0), lerp(36, 32, u)) } },
+      { t1: 3.85, f(t, u, cam) { aimAt(k, cam, A(mid, -lerp(6.5, 5, u), 0.6, 3.2 - 0.6 * u), A(mid, 5, 0, 0.6), lerp(46, 42, u)) } },
+      { t1: 9, shake: shakeOf([[4.45, 0.03, 5]]), f(t, u, cam) { aimAt(k, cam, A(ov.pos, -2.8 + 0.8 * u, 2.5, 1.3), A(ov.pos, 0.2, 0, 1.25), lerp(24, 20, u)) } },
+    ], k)
     return {
       scene,
-      reset() { pel.reset(); ov.reset(); sparks?.reset(); dust?.reset(); geys.reset(); script.reset() },
+      reset() { set.reset?.(); pel.reset(); ov.reset(); sparks?.reset(); dust?.reset(); embers?.reset(); glow.reset(); geys.reset(); script.reset() },
       update(t, dt) {
         set.update(t)
         pel.update(t, dt); ov.update(t, dt)
         script.run(t)
-        if (dt > 0 && Math.round(t * 240) % 12 === 0) {
-          for (const r of [pel, ov]) {
-            const S = r.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw)
-            emitAt(dust, t, S.x - fx * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - fz * 0.45, -fx * 0.3, 0.6, -fz * 0.3, 2, { vel: v3(fx * S.speed * 0.15, 0, fz * S.speed * 0.15), size: 0.9 })
-          }
+        if (dt > 0 && Math.round(t * 240) % 4 === 0) {
+          tyreFx(set, pel, t, { glow, dust, embers }); tyreFx(set, ov, t, { glow, dust, embers })
           const S = ov.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw)
           emitAt(sparks, t, S.x - fx * 0.5, set.heightAt(S.x, S.z) + 0.15, S.z - fz * 0.5, -fx, 0.5, -fz, 2, { vel: v3(fx * S.speed * 0.4, 0, fz * S.speed * 0.4), speed: 0.6 })
         }
-        sparks?.update(t); dust?.update(t); geys.update(t)
+        sparks?.update(t); dust?.update(t); embers?.update(t); geys.update(t); glow.update(t)
+        ;[pel, ov].forEach((r, i) => { uL[i].position.set(r.pos.x, r.pos.y + 0.2, r.pos.z); uL[i].intensity = 11 })
         mid.copy(pel.pos).add(ov.pos).multiplyScalar(0.5)
-        C.lights.follow(mid)
+        C.lights.follow(mid); C.shade()
       },
-      camera: cutCam([
-        { t1: 1.35, shake: shakeOf([[0, 0.02, 4]]), f(t, u, cam) { const d = lerp(4.6, 7.4, smooth(u)); aimAt(k, cam, [mid.x + 0.5 - u * 0.3, 0.42 + 0.2 * u, mid.z - d], [mid.x, 0.95, mid.z], lerp(50, 40, u)) } },
-        { t1: 2.7, f(t, u, cam) { aimAt(k, cam, [mid.x + lerp(5.0, 3.2, u), 0.6 + 0.3 * u, mid.z - lerp(5.5, 8.0, u)], [mid.x - 0.2, 1.0, mid.z], lerp(36, 32, u)) } },
-        { t1: 3.85, f(t, u, cam) { aimAt(k, cam, [mid.x - lerp(3.6, 2.2, smooth(u)), 0.45 + 0.2 * u, mid.z - lerp(6.5, 4.2, smooth(u))], [mid.x + 0.3, 1.0, mid.z], lerp(36, 44, u)) } },
-        { t1: 9, shake: shakeOf([[4.45, 0.03, 5]]), f(t, u, cam) { aimAt(k, cam, [ov.pos.x - 2.6 + u * 0.7, 1.25, ov.pos.z - 4.9], [ov.pos.x + 0.1, 1.3, ov.pos.z], lerp(22, 18, u)) } },
-      ], k),
+      camera(t, cam) { if (DBG) { const d = DBG.split(',').map(Number); aimAt(k, cam, A(mid, d[0], d[1], d[2]), A(mid, d[3], d[4], d[5]), d[6]) } else camCuts(t, cam); C.tame(cam.position); },
       post(t) {
         const f = flashOf([[0, 0.8, 10], [4.45, 0.55, 9]])(t)
-        return { flash: f, exposure: 1.0 + 0.25 * env(t, 0, 0.02, 0.2), sat: 1.1, lift: [0.01, 0, 0], gain: [1.04, 0.98, 0.94], bars: 0.1, aberr: 0.002 + 0.004 * env(t, 0, 0.01, 0.25), vignette: 0.32 }
+        return { flash: f, exposure: 1.0 + 0.25 * env(t, 0, 0.02, 0.2), sat: 1.06, bars: 0.1, aberr: 0.002 + 0.004 * env(t, 0, 0.01, 0.25), vignette: 0.32 }
       },
-      dispose() { pel.dispose(); ov.dispose(); geys.dispose(); sparks?.dispose?.(); dust?.dispose?.() },
+      dispose() { pel.dispose(); ov.dispose(); geys.dispose(); sparks?.dispose?.(); dust?.dispose?.(); embers?.dispose?.(); glow.dispose() },
     }
   },
 }
 
 // ============================================================ D02 — the chain whip, the rock, the ram
-const D02_ROCK_T = 1.95, D02_RAM_T = 3.3
+const D02_ROCK_T = 1.95, D02_RAM_T = 3.3, D02_V = 11.2
 export const D02 = {
   events: [
     { t: 0.0, type: 'wind', dur: 5, gain: 0.5 },
@@ -558,10 +685,10 @@ export const D02 = {
       const w = sm(t, 2.6, 3.25) * (1 - sm(t, 3.6, 4.4))
       return lerp(base, pelLat(s, t) + 0.88, w)
     }
-    const pelSpeed = (t) => 11.2 - 1.2 * env(t, D02_RAM_T, 0.05, 0.5)
-    const ovSpeed = (t) => 11.4 + 0.8 * sm(t, 2.6, 3.3) - 0.5 * sm(t, 3.5, 4.2)
+    const pelSpeed = (t) => D02_V - 1.2 * env(t, D02_RAM_T, 0.05, 0.5)
+    const ovSpeed = (t) => D02_V + 0.2 + 0.8 * sm(t, 2.6, 3.3) - 0.5 * sm(t, 3.5, 4.2)
     C = chase(k, shot, {
-      oz: 30, pelLat, ovLat, pelSpeed, ovSpeed, pelS0: 0, ovS0: 0.4,
+      corr: 1, L: 76, pelLat, ovLat, pelSpeed, ovSpeed, pelS0: 16, ovS0: 16.4,
       pelStyle(s, r) {
         const duck = env(s, 1.55, 0.2, 0.4) * (s < 2.4 ? 1 : 0), wince = env(s, D02_RAM_T, 0.05, 0.6)
         r.emo = { anger: 0.35 + 0.2 * sm(s, 2.4, 3), fear: 0.7 * duck, pain: 0.9 * wince }
@@ -579,45 +706,56 @@ export const D02 = {
         if (C) r.lookAt(C.pel.pos, 1.0)
       },
     })
-    const { scene, set, pel, ov } = C
+    const { scene, set, pel, ov, path } = C
     const rope = new k.verlet.Rope(20, 0.17, v3(0, 2, 0), v3(0, -1, 0), { radius: 0.02, damping: 0.5, iterations: 12 })
     rope.ground = groundFn(set); rope.groundOffset = 0.02
     const chain = k.verlet.createChainMesh(rope, { linkLen: 0.15, width: 0.05, thick: 0.014 })
     scene.add(chain)
     const pin = v3(), hand = v3()
     rope.pin(0, pin)
-    const rock = stoneRock(9, 0.55); scene.add(rock)
-    const sparks = mkParticles(k, scene, set, 'sparks', 900, 3), dust = mkParticles(k, scene, set, 'dust', 400, 4), feath = mkParticles(k, scene, set, 'feathers', 60, 5)
-    if (dust) dust.tint.set(0.22, 0.2, 0.21)
-    const lavaList = [{ t: 0.3, x: -8, z: 10, h: 7, w: 0.6, dur: 1.1 }, { t: 2.2, x: 8.5, z: -8, h: 9, w: 0.8, dur: 1.2 }, { t: 4.1, x: -7, z: -20, h: 8, w: 0.7, dur: 1.1 }]
+    const rock = stoneRock(9, 0.62); scene.add(rock)
+    const sparks = mkParticles(k, scene, set, 'sparks', 900, 3), dust = mkParticles(k, scene, set, 'dust', 700, 4), feath = mkParticles(k, scene, set, 'feathers', 60, 5), embers = mkParticles(k, scene, set, 'embers', 500, 9)
+    if (dust) dust.tint.set(0.2, 0.18, 0.18)
+    const glow = new GlowTrail(scene), uL = [underLight(scene), underLight(scene)]
+    const lp = (t, a, l) => { const p = path.pos(16 + D02_V * t + a, l, v3()); return { x: p.x, z: p.z } }
+    const lavaList = [{ t: 0.3, ...lp(0.3, 9, 7.5), h: 7, w: 0.6, dur: 1.1, n: 50 }, { t: 2.2, ...lp(2.2, 9, -7.5), h: 9, w: 0.8, dur: 1.2, n: 60 }, { t: 4.1, ...lp(4.1, 9, 7), h: 8, w: 0.7, dur: 1.1, n: 50 }]
     const lava = new Geysers(k, scene, set, lavaList, { cols: 3 })
-    const rockSphere = rope.addSphere(v3(), 0.55)
+    const rockSphere = rope.addSphere(v3(), 0.62)
     const rockPos = v3(), mid = v3()
-    const st = { kicked: false, rockSet: false, rammed: false }
+    const st = { kicked: false, rammed: false, scorched: false }
     const script = new Script(lavaList.map((b) => [b.t, (s) => lava.burst(s, b)]))
+    const A = (b, f, l, up) => atPF(path, set, b, f, l, up)
     const initRope = () => {
       ov.pel.object.updateMatrixWorld(true)
       const tip = ov.pel.socket('wingTipR')
-      if (tip) tip.getWorldPosition(hand); else hand.copy(ov.pos).add(v3(-0.5, 1.0, 0))
+      if (tip) tip.getWorldPosition(hand); else hand.copy(ov.pos).add(v3(0, 1.0, 0))
       const S = ov.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw)
       for (let i = 0; i < rope.n; i++) {
-        const k3 = i * 3
-        rope.p[k3] = hand.x - fx * i * 0.14; rope.p[k3 + 1] = Math.max(hand.y - i * 0.05, set.heightAt(hand.x, hand.z) + 0.03); rope.p[k3 + 2] = hand.z - fz * i * 0.14
-        rope.q[k3] = rope.p[k3] + fx * S.speed / 240; rope.q[k3 + 1] = rope.p[k3 + 1]; rope.q[k3 + 2] = rope.p[k3 + 2] + fz * S.speed / 240
+        const k3 = i * 3, x = hand.x - fx * i * 0.14, z = hand.z - fz * i * 0.14
+        rope.p[k3] = x; rope.p[k3 + 1] = Math.max(hand.y - i * 0.05, set.heightAt(x, z) + 0.03); rope.p[k3 + 2] = z
+        rope.q[k3] = x + fx * S.speed / 240; rope.q[k3 + 1] = rope.p[k3 + 1]; rope.q[k3 + 2] = z + fz * S.speed / 240
       }
       rope.acc = 0; rope.time = 0
-      // rock: where PEL will be at the crack (straight run), one metre and a half beyond him toward the camera
-      const zc = pel.sim.state.z - 11.2 * (D02_ROCK_T), xc = pel.sim.state.x + 1.7
-      rockPos.set(xc, set.heightAt(xc, zc) + 0.18, zc - 0.25)
+      // the rock sits where the chain will strike: 1.7 m beyond PEL toward the right, at PEL's position at the crack
+      const sHit = 16 + D02_V * D02_ROCK_T - 0.6
+      path.pos(sHit, pelLat(sHit, D02_ROCK_T) - 1.8, _pp)
+      rockPos.set(_pp.x, set.heightAt(_pp.x, _pp.z) + 0.25, _pp.z)
       rock.position.copy(rockPos); rock.rotation.y = 1.3
       rockSphere.c.set(rockPos.x, rockPos.y + 0.1, rockPos.z)
     }
     initRope()
+    const camCuts = cutCam([
+      { t1: 1.25, f(t, u, cam) { aimAt(k, cam, A(ov.pos, -3.6 + 0.5 * u, 3.4 - 0.6 * u, 1.0), A(ov.pos, 0.3, -0.6, 1.2), lerp(34, 28, u)) } },
+      { t1: 2.45, shake: shakeOf([[D02_ROCK_T, 0.018, 8]]), f(t, u, cam) { aimAt(k, cam, A(mid, -lerp(3.4, 5.0, smooth(u)), -lerp(6.0, 5.0, u), 1.2), A(mid, 0.8, -1.4, 0.9), lerp(34, 38, u)) } },
+      { t1: 3.25, f(t, u, cam) { aimAt(k, cam, A(pel.pos, -1.4, -lerp(3.0, 2.5, u), 1.1), A(pel.pos, 0.4, 0, 1.15), lerp(26, 22, u)) } },
+      { t1: 4.15, shake: shakeOf([[D02_RAM_T, 0.035, 6]]), f(t, u, cam) { aimAt(k, cam, A(mid, -4.2, -lerp(5.2, 4.2, u), 1.1 + 0.5 * u), A(mid, 0.4, 0, 0.95), lerp(36, 34, u)) } },
+      { t1: 9, f(t, u, cam) { aimAt(k, cam, A(pel.pos, -lerp(4.4, 5.6, u), -1.2, 0.9 + 0.2 * u), A(pel.pos, 1.5, 0, 1.1), lerp(30, 26, u)) } },
+    ], k)
     return {
       scene,
       reset() {
-        pel.reset(); ov.reset(); sparks?.reset(); dust?.reset(); feath?.reset(); lava.reset(); script.reset()
-        initRope(); st.kicked = false; st.rammed = false
+        set.reset?.(); pel.reset(); ov.reset(); sparks?.reset(); dust?.reset(); feath?.reset(); embers?.reset(); lava.reset(); glow.reset(); script.reset()
+        initRope(); st.kicked = false; st.rammed = false; st.scorched = false
       },
       update(t, dt) {
         set.update(t)
@@ -625,39 +763,42 @@ export const D02 = {
         script.run(t)
         ov.pel.object.updateMatrixWorld(true)
         const tip = ov.pel.socket('wingTipR')
-        if (tip) tip.getWorldPosition(hand); else hand.copy(ov.pos).add(v3(-0.5, 1.0, 0))
+        if (tip) tip.getWorldPosition(hand); else hand.copy(ov.pos).add(v3(0, 1.0, 0))
         pin.copy(hand)
         if (!st.kicked && t >= 1.62) { st.kicked = true; const dir = rockPos.clone().sub(hand).normalize(); for (let i = 6; i < rope.n; i++) rope.kick(i, dir.clone().multiplyScalar(4 + 16 * (i / rope.n))) }
         if (dt > 0) rope.step(1 / 240)
-        if (Math.round(t * 240) % 4 === 0) chain.userData.update()
-        if (Math.abs(t - D02_ROCK_T) < 0.5 / 240 + 1e-6) emitAt(sparks, t, rockPos.x - 0.2, rockPos.y + 0.2, rockPos.z, 1, 0.6, 0.2, 80, { speed: 1.3, vel: v3(0, 0, -9) })
+        if (Math.round(t * 240) % 4 === 0) {
+          chain.userData.update()
+          // the dragging chain end scrapes a line in the crust
+          const e = rope.n - 1, ex = rope.p[e * 3], ey = rope.p[e * 3 + 1], ez = rope.p[e * 3 + 2]
+          if (ey < set.heightAt(ex, ez) + 0.12 && dt > 0) { set.ground?.track(ex, ez, ov.sim.state.yaw, 0.03, 0.55); emitAt(sparks, t, ex, ey + 0.05, ez, 0, 0.6, 0, 1, { speed: 0.4, spread: 1.4, vel: v3(Math.sin(ov.sim.state.yaw) * 5, 0, Math.cos(ov.sim.state.yaw) * 5) }) }
+          if (dt > 0) { tyreFx(set, pel, t, { glow, dust, embers }); tyreFx(set, ov, t, { glow, dust, embers }) }
+        }
+        if (!st.scorched && t >= D02_ROCK_T) {
+          st.scorched = true
+          emitAt(sparks, t, rockPos.x, rockPos.y + 0.2, rockPos.z, 0, 0.6, 0, 90, { speed: 1.3, spread: 1.5, vel: v3(Math.sin(path.yaw) * 6, 0, Math.cos(path.yaw) * 6) })
+          set.ground?.stamp(rockPos.x, rockPos.z, 0.7, 0.9)
+          for (let i = 0; i < 10; i++) glow.add(t, rockPos.x + (hash(i) - 0.5) * 1.3, rockPos.y - 0.2, rockPos.z + (hash(i + 9) - 0.5) * 1.3, hash(i + 3) * 6, v3(0, 1, 0))
+        }
         if (!st.rammed && t >= D02_RAM_T) {
           st.rammed = true
           const m = pel.pos.clone().add(ov.pos).multiplyScalar(0.5)
-          pel.sim.state.leanRate -= 1.6
-          emitAt(sparks, t, m.x, m.y + 0.35, m.z, 0, 1, 0, 140, { speed: 1.2, spread: 1.2, vel: v3(0, 0, -9) })
-          emitAt(feath, t, pel.pos.x - 0.1, pel.pos.y + 0.9, pel.pos.z, 0.6, 0.8, 0.1, 40, { speed: 1.6, vel: v3(0, 0, -6) })
+          pel.sim.state.leanRate -= 3.0
+          emitAt(sparks, t, m.x, m.y + 0.35, m.z, 0, 1, 0, 140, { speed: 1.2, spread: 1.2, vel: v3(Math.sin(path.yaw) * 8, 0, Math.cos(path.yaw) * 8) })
+          emitAt(feath, t, pel.pos.x, pel.pos.y + 0.9, pel.pos.z, 0.6, 0.8, 0.1, 40, { speed: 1.6, vel: v3(Math.sin(path.yaw) * 6, 0, Math.cos(path.yaw) * 6) })
+          set.ground?.stamp(m.x, m.z, 0.5, 0.7, 0.9, path.yaw)
         }
-        if (dt > 0 && Math.round(t * 240) % 12 === 0) {
-          for (const r of [pel, ov]) { const S = r.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw); emitAt(dust, t, S.x - fx * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - fz * 0.45, 0, 0.7, 0, 2, { vel: v3(fx * S.speed * 0.15, 0, fz * S.speed * 0.15), size: 0.9 }) }
-          if (t > D02_RAM_T) { const S = ov.sim.state; emitAt(sparks, t, S.x, set.heightAt(S.x, S.z) + 0.1, S.z, 0.3, 0.4, 1, 2, { speed: 0.5, vel: v3(0, 0, -8) }) }
-        }
-        sparks?.update(t); dust?.update(t); feath?.update(t); lava.update(t)
+        sparks?.update(t); dust?.update(t); feath?.update(t); embers?.update(t); lava.update(t); glow.update(t)
+        ;[pel, ov].forEach((r, i) => { uL[i].position.set(r.pos.x, r.pos.y + 0.2, r.pos.z); uL[i].intensity = 11 })
         mid.copy(pel.pos).add(ov.pos).multiplyScalar(0.5)
-        C.lights.follow(mid)
+        C.lights.follow(mid); C.shade()
       },
-      camera: cutCam([
-        { t1: 1.25, f(t, u, cam) { aimAt(k, cam, [ov.pos.x + 3.0 - 0.7 * u, 0.75, ov.pos.z - 4.2], [ov.pos.x + 0.35, 1.25, ov.pos.z + 0.2], lerp(34, 28, u)) } },
-        { t1: 2.45, shake: shakeOf([[D02_ROCK_T, 0.018, 8]]), f(t, u, cam) { aimAt(k, cam, [mid.x + 5.2, 1.0, mid.z - lerp(5.0, 7.0, smooth(u))], [mid.x - 0.3, 1.0, mid.z], lerp(34, 38, u)) } },
-        { t1: 3.25, f(t, u, cam) { aimAt(k, cam, [pel.pos.x + 2.6, 1.0 + 0.1 * u, pel.pos.z - lerp(3.2, 2.4, u)], [pel.pos.x, 1.15, pel.pos.z + 0.2], lerp(26, 22, u)) } },
-        { t1: 4.15, shake: shakeOf([[D02_RAM_T, 0.035, 6]]), f(t, u, cam) { aimAt(k, cam, [mid.x + 4.6, 0.9 + 0.5 * u, mid.z - lerp(5.2, 4.2, u)], [mid.x, 0.95, mid.z], lerp(36, 34, u)) } },
-        { t1: 9, f(t, u, cam) { aimAt(k, cam, [pel.pos.x + 1.9 - 0.4 * u, 1.05, pel.pos.z - 3.0], [pel.pos.x - 0.1, 1.2, pel.pos.z], lerp(30, 24, u)) } },
-      ], k),
+      camera(t, cam) { camCuts(t, cam); C.tame(cam.position) },
       post(t) {
         const f = flashOf([[D02_ROCK_T, 0.22, 20], [D02_RAM_T, 0.35, 16]])(t)
-        return { flash: f, sat: 1.1, lift: [0.01, 0, 0], gain: [1.04, 0.98, 0.94], bars: 0.1, aberr: 0.0015 + 0.005 * env(t, D02_RAM_T, 0.02, 0.2), vignette: 0.32 }
+        return { flash: f, sat: 1.06, bars: 0.1, aberr: 0.0015 + 0.005 * env(t, D02_RAM_T, 0.02, 0.2), vignette: 0.32 }
       },
-      dispose() { pel.dispose(); ov.dispose(); lava.dispose(); sparks?.dispose?.(); dust?.dispose?.(); feath?.dispose?.(); chain.geometry.dispose(); rock.geometry.dispose() },
+      dispose() { pel.dispose(); ov.dispose(); lava.dispose(); sparks?.dispose?.(); dust?.dispose?.(); feath?.dispose?.(); embers?.dispose?.(); glow.dispose(); chain.geometry.dispose(); rock.geometry.dispose() },
     }
   },
 }
@@ -681,7 +822,7 @@ export const D03 = {
     const pelSpeed = (t) => 8.4 + 1.4 * sm(t, D03_STRIKE, D03_STRIKE + 1.2)
     const ovSpeed = (t) => 8.8 - 5 * sm(t, D03_STRIKE + 0.1, D03_STRIKE + 1.4) + 0.6 * sm(t, D03_STRIKE + 2, 6)
     C = chase(k, shot, {
-      oz: 39, pelLat, ovLat, pelSpeed, ovSpeed, pelS0: 0, ovS0: 1.0, hemi: 0.5, sun: 1.6, shadowSize: 8,
+      kin: false, oz: 39, pelLat, ovLat, pelSpeed, ovSpeed, pelS0: 0, ovS0: 1.0, hemi: 0.5, sun: 1.6, shadowSize: 8,
       ovSkill: (t) => (t < D03_STRIKE ? 1 : 0.2 + 0.8 * sm(t, D03_STRIKE + 1.8, D03_STRIKE + 3.2)),
       pelStyle(s, r) { r.emo = { anger: 0.4, joy: 0.2 * sm(s, D03_STRIKE, 4.5), shock: 0.5 * env(s, D03_STRIKE, 0.05, 0.4) }; r.lookAt(null); r.crouch = 0.2; r.fluff = 0.5 },
       nanoStyle(s, r) { r.nemo = { fear: 0.6, shock: 0.8 * env(s, D03_STRIKE, 0.05, 0.8) }; if (C) r.nlookAt(C.ov.pos, 1.0); r.nwing = { L: { spread: 0.3, raise: 0.3, flap: 0 }, R: { spread: 0.3, raise: 0.3, flap: 0 } } },
@@ -694,6 +835,42 @@ export const D03 = {
       },
     })
     const { scene, set, pel, ov } = C
+    // ---- the wheat parts around the riders (and in the lightning's shockwave) and springs back: patch the set's wheat shader
+    const WU = { uPush: { value: [v4(), v4(), v4(), v4()] }, uShock: { value: v4() } }
+    set.root.traverse((o) => {
+      const m = o.isInstancedMesh && o.material
+      if (!m || m.customProgramCacheKey?.() !== 'towers-wheat') return
+      const orig = m.onBeforeCompile
+      m.customProgramCacheKey = () => 'towers-wheat-d'
+      m.onBeforeCompile = (sh, r) => {
+        orig.call(m, sh, r); Object.assign(sh.uniforms, WU)
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform vec4 uPush[4]; uniform vec4 uShock;')
+          .replace('transformed.y -= bend * bend * 0.25;', `transformed.y -= bend * bend * 0.25;
+  for (int i = 0; i < 4; i++) { vec4 p = uPush[i]; vec2 d = ip.xz - p.xy; float dist = length(d) + 1e-3; float kk = (1.0 - smoothstep(0.0, p.z, dist)) * p.w * hh * hh; transformed.xz += (d / dist) * kk * 1.5; transformed.y -= kk * 0.8; }
+  { vec2 d = ip.xz - uShock.xy; float dist = length(d) + 1e-3; float ring = smoothstep(uShock.z - 3.0, uShock.z, dist) * (1.0 - smoothstep(uShock.z, uShock.z + 3.0, dist)); float kk = ring * uShock.w * hh * hh; transformed.xz += (d / dist) * kk * 1.8; transformed.y -= kk * 0.8; }`)
+      }
+    })
+    // ---- chaff spiralling out in the shockwave
+    const NCH = 520, cs = new Float32Array(NCH * 4), R2 = mulberry32(5)
+    for (let i = 0; i < NCH * 4; i++) cs[i] = R2()
+    const chG = new THREE.BufferGeometry(); chG.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NCH * 3), 3)); chG.setAttribute('seed', new THREE.BufferAttribute(cs, 4)); chG.boundingSphere = new THREE.Sphere(new V3(), 1e5)
+    const chU = { uT: { value: -1 }, uC: { value: v3() } }
+    const chM = new THREE.ShaderMaterial({ uniforms: chU, transparent: true, depthWrite: false, fog: false,
+      vertexShader: `uniform float uT; uniform vec3 uC; attribute vec4 seed; varying float vA;
+void main(){ float t = uT; if (t < 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vA = 0.0; return; }
+ float ang = seed.x * 6.283 + t * (4.0 + seed.y * 5.0); float rad = min(0.4 + t * (5.0 + seed.z * 13.0), 8.0 + seed.y * 5.0);
+ float h = 0.2 + seed.w * t * 5.5 + 0.35 * sin(t * 6.0 + seed.x * 20.0);
+ vec3 wp = uC + vec3(cos(ang) * rad, h, sin(ang) * rad); vec4 mv = viewMatrix * vec4(wp, 1.0); gl_Position = projectionMatrix * mv;
+ gl_PointSize = clamp(260.0 * (0.4 + seed.w) * 0.02 / max(-mv.z, 0.5) * 6.0, 1.5, 9.0); vA = 1.0 - smoothstep(1.4, 2.6, t); }`,
+      fragmentShader: 'varying float vA; void main(){ vec2 c = gl_PointCoord - 0.5; if (abs(c.x) + abs(c.y) * 2.2 > 0.5) discard; gl_FragColor = vec4(vec3(0.95, 0.78, 0.38) * 1.5, vA); }' })
+    const chaffSpiral = new THREE.Points(chG, chM); chaffSpiral.frustumCulled = false; chaffSpiral.renderOrder = 11; scene.add(chaffSpiral)
+    // ---- scorch left by the strike
+    const sc = document.createElement('canvas'); sc.width = sc.height = 128
+    { const g = sc.getContext('2d'), gr = g.createRadialGradient(64, 64, 4, 64, 64, 62); gr.addColorStop(0, 'rgba(255,150,40,0.95)'); gr.addColorStop(0.18, 'rgba(40,20,10,0.95)'); gr.addColorStop(0.7, 'rgba(12,8,6,0.8)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128) }
+    const scorch = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false, fog: false })); scorch.visible = false; scorch.renderOrder = 2; scene.add(scorch)
+    const smoke = mkParticles(k, scene, set, 'dust', 300, 21); if (smoke) smoke.tint.set(0.16, 0.15, 0.15)
+    const strikeL = new THREE.PointLight(0xffa040, 0, 18, 2); scene.add(strikeL)
+    const strikeAt = v3(), sk = { fired: false }
     const sparks = mkParticles(k, scene, set, 'sparks', 800, 3)
     const chaff = mkParticles(k, scene, set, 'dust', 700, 8); if (chaff) chaff.tint.set(0.78, 0.62, 0.3)
     const rain = makeRain(1800, 5, [44, 24, 44], { alpha: 0.32 }); scene.add(rain)
@@ -710,7 +887,7 @@ export const D03 = {
     let boltBuilt = false
     return {
       scene,
-      reset() { pel.reset(); ov.reset(); sparks?.reset(); chaff?.reset(); boltBuilt = false; bolt.visible = false },
+      reset() { pel.reset(); ov.reset(); sparks?.reset(); chaff?.reset(); smoke?.reset(); boltBuilt = false; bolt.visible = false; scorch.visible = false; chU.uT.value = -1; sk.fired = false },
       update(t, dt) {
         set.update(t)
         pel.update(t, dt); ov.update(t, dt)
@@ -722,13 +899,24 @@ export const D03 = {
           const S = ov.sim.state
           const nb = makeBolt(11, S.x, ov.pos.y + 1.2, S.z - 0.2)
           bolt.traverse((o) => o.geometry?.dispose?.()); bolt.clear(); while (nb.children.length) bolt.add(nb.children[0])
+          strikeAt.set(S.x, set.heightAt(S.x, S.z), S.z); chU.uC.value.copy(strikeAt); sk.fired = true; scorch.position.set(S.x, strikeAt.y + 0.04, S.z); scorch.rotation.y = 0.7
           emitAt(sparks, t, S.x, ov.pos.y + 0.9, S.z, 0, 1, 0, 160, { speed: 1.4, spread: 1.4, vel: v3(Math.sin(S.yaw) * 6, 0, Math.cos(S.yaw) * 6) })
         }
         const bt = t - D03_STRIKE
         bolt.visible = bt >= 0 && bt < 0.34 && (bt < 0.12 || Math.floor(bt * 60) % 2 === 0)
         flashLight.intensity = 9 * flashOf(D03_FLASHES)(t)
         if (ov.mode === 'bike' && t > D03_STRIKE && t < D03_STRIKE + 1.6 && Math.round(t * 240) % 10 === 0) { const S = ov.sim.state; emitAt(sparks, t, S.x, ov.pos.y + 0.6, S.z, 0, 1, 0, 3, { speed: 0.7, spread: 1.3, vel: v3(Math.sin(S.yaw) * 6, 0, Math.cos(S.yaw) * 6) }) }
-        sparks?.update(t); chaff?.update(t)
+        // wheat parts around the riders; the shockwave flattens a ring; chaff spirals; ground scorches and smokes
+        WU.uPush.value[0].set(pel.pos.x, pel.pos.z, 1.7, 1); WU.uPush.value[1].set(ov.pos.x, ov.pos.z, 1.7, 1)
+        if (sk.fired) {
+          const bt2 = t - D03_STRIKE
+          WU.uShock.value.set(strikeAt.x, strikeAt.z, bt2 * 24, 1 - sm(bt2, 0.4, 1.4)); chU.uT.value = bt2
+          scorch.visible = true; scorch.material.opacity = 1 - 0.25 * sm(bt2, 0.5, 5)
+          strikeL.position.set(strikeAt.x, strikeAt.y + 1, strikeAt.z); strikeL.intensity = 90 * env(bt2, 0, 0.03, 0.25)
+          if (bt2 < 2.5 && dt > 0 && Math.round(t * 240) % 10 === 0) emitAt(smoke, t, strikeAt.x, strikeAt.y + 0.1, strikeAt.z, 0, 1, 0, 2, { speed: 0.5, spread: 0.5, size: 1.6, life: 1.5 })
+        } else { WU.uShock.value.set(0, 0, -50, 0); chU.uT.value = -1 }
+        C.lights.hemi.intensity = 0.5 + 3.5 * flashOf(D03_FLASHES)(t)
+        sparks?.update(t); chaff?.update(t); smoke?.update(t)
         rain.userData.u.uTime.value = t
         mid.copy(pel.pos).add(ov.pos).multiplyScalar(0.5)
         C.lights.follow(mid)
@@ -740,7 +928,7 @@ export const D03 = {
       },
       post(t) {
         const f = flashOf(D03_FLASHES)(t)
-        return { flash: 0.32 * f, exposure: 0.7 + 0.12 * f, sat: 0.85, lift: [0.0, 0.0, 0.025], gain: [0.9, 0.98, 1.12], glitch: t < 0.9 ? 0.85 * (1 - t / 0.9) : 0, bars: 0.1, aberr: 0.002 + 0.006 * env(t, D03_STRIKE, 0.02, 0.4), vignette: 0.4 }
+        return { flash: 0.32 * f, exposure: 0.7 + 0.12 * f, sat: 0.85, lift: [0, 0, 0.02], gain: [0.92, 0.98, 1.1], glitch: t < 0.9 ? 0.85 * (1 - t / 0.9) : 0, bars: 0.1, aberr: 0.002 + 0.006 * env(t, D03_STRIKE, 0.02, 0.4), vignette: 0.4 }
       },
       overlay(t, o) {
         if (t < 1.9) promptEdit(o, t, 'Generate an SVG of a pelican riding a bicycle', ' through a volcano', ' in a lightning storm', 0.0, { alpha: 1 - sm(t, 1.5, 1.9), y: 190, size: 46 })
@@ -750,11 +938,10 @@ export const D03 = {
   },
 }
 
-// ============================================================ D04 — the rift: PEL jumps the vein of fire and, for one moment, FLIES
-// The rift set rides +Z: ramp rises z 6..18.5 to a 2.6 m lip, fissure z 18.5..30, landing z>30. We leave the ground a metre
-// before the lip (the front wheel is still on rock), fly a ballistic arc, and land ~3 m beyond the far edge.
-const J = { SPEED: 13.5, TO: 2.45, VY: 4.25, ZTO: 17.5, YLAND: 0.6, SLOW: 0.3, LIFT: 0.62, G: 9.81 }
-J.T_AIR = (J.VY + Math.sqrt(J.VY * J.VY + 2 * J.G * (2.35 - J.YLAND))) / J.G
+// ============================================================ D04 — the rift: PEL jumps a river of fire and, for one moment, FLIES
+// v2: real canyon terrain. We find the gentlest +Z corridor, raise a rock kicker on it and open a fissure of fire beyond the lip.
+const J = { SPEED: 12, TO: 2.45, T_AIR: 1.3, RISE: 2.0, L: 4.4, VEIN0: 3.2, VEINW: 7.0, SLOW: 0.3, LIFT: 0.62, G: 9.81, SLIP: 46 }
+J.SLOPE = J.RISE / J.L
 J.rate = (s) => {
   const a = J.TO - 0.15, b = J.TO + 0.12, c = J.TO + J.T_AIR * 0.82, d = J.TO + J.T_AIR * 0.97
   if (s < a) return 1
@@ -769,39 +956,86 @@ const D04_TO = D04_T(J.TO), D04_LAND = D04_T(J.TO + J.T_AIR)
 export const D04 = {
   events: [
     { t: 0.0, type: 'wind', dur: 8, gain: 0.6 }, { t: 0.0, type: 'lava', dur: 8, gain: 0.35 }, { t: 0.15, type: 'whoosh', dur: 1.2, gain: 0.55, pan: 0.3 },
-    { t: D04_T(J.TO - 0.1), type: 'clunk', gain: 0.5 }, { t: D04_TO, type: 'boing', gain: 0.8 }, { t: D04_TO, type: 'whoosh', dur: 1.4, gain: 0.7 },
+    { t: D04_T(J.TO - 0.1), type: 'clunk', gain: 0.5 }, { t: D04_TO, type: 'boing', gain: 0.8 }, { t: D04_TO, type: 'whoosh', dur: 1.4, gain: 0.7 }, { t: D04_TO, type: 'sand', gain: 0.6 },
     { t: D04_T(J.TO + 0.35), type: 'swoosh', gain: 0.6 }, { t: D04_T(J.TO + 0.55), type: 'swoosh', gain: 0.75, pan: 0.2 }, { t: D04_T(J.TO + 0.4), type: 'chirp', n: 3, gain: 0.5, pan: 0.3 },
     { t: D04_T(J.TO + 0.78), type: 'swoosh', gain: 0.7, pan: -0.2 },
-    { t: D04_LAND, type: 'thud', gain: 0.9 }, { t: D04_LAND + 0.02, type: 'boing', gain: 0.8 }, { t: D04_LAND + 0.02, type: 'sand', gain: 0.6 }, { t: D04_LAND + 0.45, type: 'chirp', n: 2, gain: 0.45, pan: 0.1 },
+    { t: D04_LAND, type: 'thud', gain: 0.9 }, { t: D04_LAND + 0.02, type: 'boing', gain: 0.8 }, { t: D04_LAND + 0.02, type: 'sand', gain: 0.7 }, { t: D04_LAND + 0.45, type: 'chirp', n: 2, gain: 0.45, pan: 0.1 },
     { t: D04_LAND + 0.7, type: 'whoosh', dur: 0.8, gain: 0.5 },
   ],
   build(k, shot) {
     const { kit } = k
     const scene = new THREE.Scene()
     const set = k.sets.buildSet(shot.world, scene, {})
+    CURSET = set; softShadow(set)
     const clock = D04_CLOCK
+    const cor = findCorridor(set, { L: 100, amax: 14, grade: 0, R: 70 })
+    const path = new Path(cor.ox, cor.oz, cor.yaw)
     const speed = (t) => (t < J.TO + J.T_AIR ? J.SPEED : 10.5 - 2.5 * sm(t, J.TO + J.T_AIR + 1, J.TO + J.T_AIR + 3))
     const lat = () => 0
-    const ground = groundFn(set)
-    // solve the start so that the bike is at ZTO when the clock says TO
-    let z0 = J.ZTO - J.SPEED * J.TO
-    for (let it = 0; it < 3; it++) {
-      const P = new Path(0, z0, 0), dry = k.bikesim.createBikeSim({ ground, x: 0, z: z0 - J.SPEED * PRE, yaw: 0, speed: J.SPEED, maxSpeed: 15, accel: 8, seed: 1 })
-      const ctl = follow(P, lat, speed), inp = {}
+    const sR0 = J.SLIP - J.L
+    const rampH = (x, z) => { const s = path.prog(x, z), l = path.latOf(x, z); if (Math.abs(l) > 2.4 || s < sR0 || s > J.SLIP + 0.5) return 0; return J.SLOPE * (Math.min(s, J.SLIP) - sR0) }
+    const ground = groundFn(set, rampH)
+    // solve the start: the bike's mid-wheelbase must be half a metre before the lip at the instant the clock says TO
+    let s0 = J.SLIP - 0.9 - J.SPEED * J.TO
+    for (let it = 0; it < 4; it++) {
+      const v0 = speed(-PRE), sS = s0 - v0 * PRE; path.pos(sS, 0, _pp)
+      const dry = k.bikesim.createBikeSim({ ground, x: _pp.x, z: _pp.z, yaw: path.yaw, speed: v0, maxSpeed: 15, accel: 8, seed: 1 })
+      const ctl = follow(path, lat, speed), inp = {}
       for (let i = 0; i < Math.round((PRE + J.TO) * 240); i++) dry.step(1 / 240, ctl(-PRE + i / 240, dry.state, inp))
-      z0 += J.ZTO - dry.state.z
+      s0 += (J.SLIP - 0.9) - path.prog(dry.state.x, dry.state.z)
     }
-    const path = new Path(0, z0, 0)
-    const lights = kit.worldLights(k.stage, scene, shot.world, { focus: [0, 1, 12], shadowSize: 10, hemi: 0.9, sun: 3.2, sky: 0xa9bde8, groundColor: 0x5a4538 })
-    lights.sun.color.lerp(new THREE.Color(1, 1, 1), 0.7)
-    const F = { phase: 0, s0: 0, x: 0, y: 0, z: 0, yaw: 0, vh: J.SPEED, wheel: 0, crank: 0, landS: -1 }
-    const pel = new Rider(k, scene, set, { variant: 'hero', seed: 1, bike: 'kid', nano: true, path, s0: 0, lat, speed, maxSpeed: 15, accel: 8, ground })
-    const veinMid = v3(0, -4, 24.2)
-    const embers = mkParticles(k, scene, set, 'embers', 700, 11), dust = mkParticles(k, scene, set, 'dust', 400, 4), sparks = mkParticles(k, scene, set, 'sparks', 400, 3), feath = mkParticles(k, scene, set, 'feathers', 50, 6)
-    if (dust) dust.tint.set(0.3, 0.26, 0.24)
-    if (embers) embers.ground = () => ({ y: -30 })
-    const script = new Script([])
-    const fwd = v3(), left = v3(), tuck = v3(), mid = v3(), lastS = { v: 0 }
+    const lights = kit.worldLights(k.stage, scene, shot.world, { focus: [cor.ox, set.heightAt(cor.ox, cor.oz), cor.oz], shadowSize: 10, hemi: 0.9, sun: 3.2, sky: 0xdde6f7, groundColor: 0x6a625a })
+    lights.sun.color.lerp(new THREE.Color(1, 1, 1), 0.75)
+    const blob = new Blobs(scene, 1)
+    const F = { phase: 0, s0: 0, x: 0, y: 0, z: 0, yaw: 0, vh: J.SPEED, vy: 6, wheel: 0, crank: 0, landS: -1 }
+    const pel = new Rider(k, scene, set, { variant: 'hero', seed: 1, bike: 'kid', nano: true, path, s0, lat, speed, maxSpeed: 15, accel: 8, ground })
+    // ---- the kicker (rock wedge on the real ground) and the river of fire beyond the lip
+    const rr = mulberry32(7), rp = [], ri = [], NI = 9, NJ = 7
+    for (let i = 0; i <= NI; i++) for (let j = 0; j <= NJ; j++) {
+      const s = sR0 + (J.L + 0.6) * (i / NI), l = lerp(-2.5, 2.5, j / NJ)
+      path.pos(s, l, _pp)
+      rp.push(_pp.x, set.heightAt(_pp.x, _pp.z) + (i === 0 ? -0.1 : J.SLOPE * (Math.min(s, J.SLIP + 0.1) - sR0)) + (rr() - 0.5) * 0.1, _pp.z)
+    }
+    for (let i = 0; i < NI; i++) for (let j = 0; j < NJ; j++) { const a = i * (NJ + 1) + j, b = a + 1, c = a + NJ + 1, d = c + 1; ri.push(a, c, b, b, c, d) }
+    const rampG = new THREE.BufferGeometry(); rampG.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rampG.setIndex(ri); rampG.computeVertexNormals()
+    const rampMat = new THREE.MeshStandardMaterial({ color: 0x3a302b, roughness: 0.92, metalness: 0.05, side: THREE.DoubleSide })
+    const ramp = new THREE.Mesh(rampG, rampMat); ramp.castShadow = ramp.receiveShadow = true; scene.add(ramp)
+    // a basalt causeway under the wheels: the real canyon floor lies far below, so the ride needs visible rock
+    const causeway = (sa, sb, hw) => {
+      const nS = Math.max(2, Math.round((sb - sa) / 1.5)), nL = 8, P = [], I = []
+      for (let i = 0; i <= nS; i++) for (let j = 0; j <= nL; j++) {
+        const sv = lerp(sa, sb, i / nS), l = lerp(-hw, hw, j / nL), edge = j === 0 || j === nL
+        path.pos(sv, l, _pp); const h = set.heightAt(_pp.x, _pp.z) + (sv >= sR0 && sv <= J.SLIP ? 0 : 0) - 0.03
+        P.push(_pp.x, h + (rr() - 0.5) * 0.05 - (edge ? 0.25 : 0), _pp.z)
+      }
+      for (let i = 0; i < nS; i++) for (let j = 0; j < nL; j++) { const a = i * (nL + 1) + j, b = a + 1, c = a + nL + 1, d = c + 1; I.push(a, c, b, b, c, d) }
+      // side skirts
+      const base = P.length / 3
+      for (let i = 0; i <= nS; i++) for (const j of [0, nL]) { const q = (i * (nL + 1) + j) * 3; P.push(P[q], P[q + 1] - 2.2, P[q + 2]) }
+      for (let i = 0; i < nS; i++) for (const side of [0, 1]) { const a = i * (nL + 1) + (side ? nL : 0), c = a + nL + 1, a2 = base + i * 2 + side, c2 = base + (i + 1) * 2 + side; I.push(a, c, a2, c, c2, a2) }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setIndex(I); g.computeVertexNormals()
+      const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x2c2624, roughness: 0.95, metalness: 0.05, side: THREE.DoubleSide })); m.receiveShadow = true; m.castShadow = true; scene.add(m)
+      return g
+    }
+    const cwG = [causeway(-8, sR0 - 0.2, 3.4), causeway(J.SLIP + J.VEIN0 + J.VEINW - 0.5, J.SLIP + 55, 4.2)]
+    for (let i = 0; i < 9; i++) { const r = stoneRock(30 + i, 0.35 + rr() * 0.5); path.pos(sR0 + rr() * 6, (i % 2 ? 1 : -1) * (2.9 + rr() * 1.8), _pp); r.position.set(_pp.x, set.heightAt(_pp.x, _pp.z) + 0.2, _pp.z); scene.add(r) }
+    const vz = [], vi = [], VW = 14, VL = 10
+    for (let i = 0; i <= VL; i++) for (let j = 0; j <= VW; j++) { path.pos(J.SLIP + J.VEIN0 + J.VEINW * (i / VL), lerp(-14, 14, j / VW), _pp); const edge = Math.min(i, VL - i) === 0 ? -0.15 : 0; vz.push(_pp.x, set.heightAt(_pp.x, _pp.z) + 0.07 + edge, _pp.z) }
+    for (let i = 0; i < VL; i++) for (let j = 0; j < VW; j++) { const a = i * (VW + 1) + j, b = a + 1, c = a + VW + 1, d = c + 1; vi.push(a, c, b, b, c, d) }
+    const veinG = new THREE.BufferGeometry(); veinG.setAttribute('position', new THREE.Float32BufferAttribute(vz, 3)); veinG.setIndex(vi); veinG.computeVertexNormals()
+    const uvA = new Float32Array((VL + 1) * (VW + 1) * 2); for (let i = 0; i <= VL; i++) for (let j = 0; j <= VW; j++) { uvA[(i * (VW + 1) + j) * 2] = j / VW * 4; uvA[(i * (VW + 1) + j) * 2 + 1] = i / VL }
+    veinG.setAttribute('uv', new THREE.BufferAttribute(uvA, 2))
+    const veinMat = CM.lavaMaterial ? CM.lavaMaterial({ speed: 0.5, scale: 0.55, bright: 3.2, key: 'vein' }) : new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 1.2, 0.2) })
+    const vein = new THREE.Mesh(veinG, veinMat); vein.frustumCulled = false; scene.add(vein)
+    const veinMidP = path.pos(J.SLIP + J.VEIN0 + J.VEINW / 2, 0, v3()); veinMidP.y = set.heightAt(veinMidP.x, veinMidP.z)
+    const veinLights = [-8, 0, 8].map((l) => { const L2 = new THREE.PointLight(0xff5a14, 700, 30, 2); path.pos(J.SLIP + J.VEIN0 + J.VEINW / 2, l, _pp); L2.position.set(_pp.x, set.heightAt(_pp.x, _pp.z) + 1.2, _pp.z); scene.add(L2); return L2 })
+    const embers = mkParticles(k, scene, set, 'embers', 800, 11), dust = mkParticles(k, scene, set, 'dust', 700, 4), sparks = mkParticles(k, scene, set, 'sparks', 500, 3), feath = mkParticles(k, scene, set, 'feathers', 50, 6), chips = mkParticles(k, scene, set, 'sand', 300, 13)
+    if (dust) dust.tint.set(0.32, 0.27, 0.24); if (chips) chips.tint.set(0.3, 0.25, 0.22)
+    const geysL = [{ t: 0.9, l: -4 }, { t: 1.6, l: 5 }, { t: 3.3, l: -3 }, { t: 5.2, l: 4 }].map((b) => { path.pos(J.SLIP + J.VEIN0 + J.VEINW * 0.5, b.l, _pp); return { t: clock.s(b.t), x: _pp.x, z: _pp.z, h: 9, w: 0.9, dur: 1.2, n: 55 } })
+    const geys = new Geysers(k, scene, set, geysL, { cols: 4 })
+    const script = new Script(geysL.map((b) => [b.t, (s) => geys.burst(s, b)]))
+    const fwd = v3(Math.sin(path.yaw), 0, Math.cos(path.yaw)), left = v3(path.lx, 0, path.lz), tuck = v3(), mid = v3(), lastS = { v: 0 }
+    const A = (b, f, l, up) => atPF(path, set, b, f, l, up)
     pel.o.style = (s, r) => {
       const tau = s - F.s0
       let fly = 0, lift = 0
@@ -815,77 +1049,83 @@ export const D04 = {
       r.crouch = F.phase === 0 ? 0.1 + 0.5 * sm(s, J.TO - 0.3, J.TO) : F.phase === 2 ? 1.1 * env(s - F.landS, 0, 0.06, 0.28) : 0.3 * (1 - fly)
       r.fluff = 0.2 + 0.8 * fly
       if (fly > 0.02) {
-        fwd.set(Math.sin(F.yaw), 0, Math.cos(F.yaw)); left.set(Math.cos(F.yaw), 0, -Math.sin(F.yaw))
         for (const [P, sd] of [[r.ride.pedalL, 1], [r.ride.pedalR, -1]]) { tuck.copy(r.ride.seat).addScaledVector(left, sd * 0.11).addScaledVector(fwd, -0.18 - 0.05 * fl * sd); tuck.y -= 0.3; P.lerp(tuck, fly) }
       }
-      if (F.phase === 1) r.lookAt(veinMid, 2.0); else r.lookAt(null)
+      if (F.phase === 1) r.lookAt(veinMidP, 2.0); else r.lookAt(null)
     }
     pel.o.nstyle = (s, r) => {
       const cheer = F.phase === 1 ? sm(s - F.s0, 0.3, 0.5) : F.phase === 2 ? 1 : 0
       r.nemo = { joy: 0.6 + 0.4 * cheer, shock: 0.5 * (F.phase === 1 ? 1 - cheer : 0) }
       r.nwing = { L: { spread: 0.7 * cheer, raise: 0.6 * cheer + 0.4 * Math.sin(s * 14) * cheer, flap: 0 }, R: { spread: 0.7 * cheer, raise: 0.6 * cheer + 0.4 * Math.sin(s * 14 + 1.4) * cheer, flap: 0 } }
-      r.nlookAt(F.phase === 1 ? veinMid : null, 2.0)
+      r.nlookAt(F.phase === 1 ? veinMidP : null, 2.0)
     }
-    const camCuts = (() => {
-      const tA = D04_T(J.TO - 1.0), tOrbitEnd = D04_T(J.TO + J.T_AIR * 0.8)
-      const c = v3()
-      fwd.set(0, 0, 1); left.set(1, 0, 0)
-      return cutCam([
-        { t1: tA, shake: shakeOf([[0, 0.012, 3]]), f(t, u, cam) { aimAt(k, cam, [pel.pos.x - 2.4 + 0.6 * u, 0.7 + 0.1 * u, pel.pos.z - lerp(4.4, 3.6, u)], [pel.pos.x, 1.0, pel.pos.z + 3.5], lerp(44, 40, u)) } },
-        { t1: D04_TO + 0.05, f(t, u, cam) { aimAt(k, cam, [3.2, 1.0 + 0.4 * u, 9.5], [pel.pos.x, pel.pos.y + 0.9, pel.pos.z + 1.5], lerp(30, 26, u)) } },
-        { t1: tOrbitEnd, hh: 0.6, f(t, u, cam) {
-          const a = lerp(2.9, 2.2, smooth(u)), R = lerp(6.5, 4.4, smooth(u)), y = lerp(0.35, 1.5, smooth(u))
-          c.copy(pel.pos); c.y += 0.9 + J.LIFT * 0.7
-          aimAt(k, cam, [c.x + fwd.x * Math.cos(a) * R + left.x * Math.sin(a) * R, c.y - 0.55 + y, c.z + fwd.z * Math.cos(a) * R + left.z * Math.sin(a) * R], c, lerp(26, 20, smooth(u)))
-        } },
-        { t1: D04_LAND, f(t, u, cam) { aimAt(k, cam, [pel.pos.x - 3.4, pel.pos.y + 0.9, pel.pos.z - 7.5], [pel.pos.x, pel.pos.y + 0.6, pel.pos.z + 1.0], lerp(34, 30, u)) } },
-        { t1: 99, shake: shakeOf([[D04_LAND, 0.03, 6]]), f(t, u, cam) { aimAt(k, cam, [pel.pos.x + 2.2, 0.8 + 0.3 * u, pel.pos.z - lerp(3.4, 5.2, u)], [pel.pos.x - 0.1, 1.05, pel.pos.z + 1.2], lerp(34, 30, u)) } },
-      ], k)
-    })()
+    const tA = D04_T(J.TO - 1.0), tOrbitEnd = D04_T(J.TO + J.T_AIR * 0.8), cc = v3()
+    const camCuts = cutCam([
+      { t1: tA, shake: shakeOf([[0, 0.012, 3]]), f(t, u, cam) { aimAt(k, cam, A(pel.pos, -lerp(4.6, 3.8, u), -2.4 + 0.6 * u, 0.7 + 0.1 * u), A(pel.pos, 3.5, 0, 1.0), lerp(44, 40, u)) } },
+      { t1: D04_TO + 0.05, f(t, u, cam) { const lp = path.pos(J.SLIP - 3, -6.5, v3()); aimAt(k, cam, [lp.x, set.heightAt(lp.x, lp.z) + 1.0 + 0.4 * u, lp.z], [pel.pos.x, pel.pos.y + 0.9, pel.pos.z], lerp(30, 26, u)) } },
+      { t1: tOrbitEnd, hh: 0.6, f(t, u, cam) {
+        const a = lerp(2.9, 2.2, smooth(u)), R = lerp(6.5, 4.4, smooth(u)), y = lerp(0.35, 1.5, smooth(u))
+        cc.copy(pel.pos); cc.y += 0.9 + J.LIFT * 0.7
+        const px = cc.x + fwd.x * Math.cos(a) * R + left.x * Math.sin(a) * R, pz = cc.z + fwd.z * Math.cos(a) * R + left.z * Math.sin(a) * R
+        aimAt(k, cam, [px, cc.y - 0.55 + y, pz], cc, lerp(26, 20, smooth(u)))
+      } },
+      { t1: D04_LAND, f(t, u, cam) { aimAt(k, cam, A(pel.pos, -7.5, -3.4 + 2.0 * u, 0.9 + 0.3 * u), A(pel.pos, 1.0, 0, 0.6), lerp(34, 30, u)) } },
+      { t1: 99, shake: shakeOf([[D04_LAND, 0.03, 6]]), f(t, u, cam) { aimAt(k, cam, A(pel.pos, -lerp(3.4, 5.2, u), -2.2, 0.8 + 0.3 * u), A(pel.pos, 1.2, 0, 1.05), lerp(34, 30, u)) } },
+    ], k)
     const bounce = (a) => 0.3 * Math.exp(-3.2 * a) * Math.abs(Math.sin(7.0 * a))
     return {
       scene, clock,
-      reset() { pel.reset(); embers?.reset(); dust?.reset(); sparks?.reset(); feath?.reset(); script.reset(); F.phase = 0; lastS.v = 0; pel.manual = null },
+      reset() { set.reset?.(); pel.reset(); embers?.reset(); dust?.reset(); sparks?.reset(); feath?.reset(); chips?.reset(); geys.reset(); script.reset(); F.phase = 0; lastS.v = 0; pel.manual = null },
       update(t, dt) {
         const s = clock.s(t), sd = Math.max(0, s - lastS.v); lastS.v = s
         set.update(t)
         if (F.phase === 0 && s >= J.TO) {
           const S = pel.sim.state
           Object.assign(F, { phase: 1, s0: s, x: S.x, y: S.y + S.bumpY, z: S.z, yaw: S.yaw, vh: J.SPEED, wheel: S.wheelF, crank: S.crank })
+          const xl = F.x + Math.sin(F.yaw) * F.vh * J.T_AIR, zl = F.z + Math.cos(F.yaw) * F.vh * J.T_AIR
+          F.vy = (set.heightAt(xl, zl) + 0.02 - F.y + 0.5 * J.G * J.T_AIR * J.T_AIR) / J.T_AIR
           pel.manual = { x: F.x, y: F.y, z: F.z, yaw: F.yaw, pitch: S.pitch, lean: 0, steer: 0, crank: F.crank, wheel: F.wheel }
           emitAt(sparks, s, F.x, F.y - 0.1, F.z, Math.sin(F.yaw), 0.5, Math.cos(F.yaw), 60, { speed: 0.8, spread: 1.0 })
-          emitAt(dust, s, F.x, F.y - 0.3, F.z, 0, 1, 0, 30, { speed: 1.2, spread: 1.4 })
+          emitAt(dust, s, F.x, F.y - 0.3, F.z, 0, 1, 0, 60, { speed: 1.4, spread: 1.4, size: 1.6 })
+          emitAt(chips, s, F.x - Math.sin(F.yaw) * 0.4, F.y - 0.2, F.z - Math.cos(F.yaw) * 0.4, 0, 1, 0, 70, { speed: 1.1, spread: 1.5, size: 1.3 })
+          set.ground?.stamp(F.x, F.z, 0.5, 0.8)
         }
         if (F.phase === 1) {
           const tau = s - F.s0, m = pel.manual
           m.x = F.x + Math.sin(F.yaw) * F.vh * tau; m.z = F.z + Math.cos(F.yaw) * F.vh * tau
-          m.y = F.y + J.VY * tau - 0.5 * J.G * tau * tau
-          const vy = J.VY - J.G * tau
+          m.y = F.y + F.vy * tau - 0.5 * J.G * tau * tau
+          const vy = F.vy - J.G * tau
           m.pitch = Math.atan2(vy, F.vh) * 0.85; m.wheel = F.wheel + (F.vh / 0.25) * tau * 0.45; m.crank = F.crank + 2.0 * tau
-          const gy = ground(m.x, m.z).y
-          if (tau > 0.4 && m.y <= gy) {
+          if (tau >= J.T_AIR) {
+            const gy = ground(m.x, m.z).y
             F.phase = 2; F.landS = s
             pel.manual = null; pel.startSim({ x: m.x, z: m.z, yaw: F.yaw, speed: F.vh * 0.8, lean: 0 })
             pel.noL = pel.noR = false; pel.liftSeat = 0; pel.wing = null
-            emitAt(dust, s, m.x, gy + 0.1, m.z, 0, 1, 0, 70, { speed: 1.6, spread: 1.3, size: 1.5 })
+            emitAt(dust, s, m.x, gy + 0.1, m.z, 0, 1, 0, 80, { speed: 1.6, spread: 1.3, size: 1.8 })
+            for (let a = 0; a < 10; a++) { const an = a / 10 * TAU; emitAt(dust, s, m.x, gy + 0.1, m.z, Math.cos(an), 0.15, Math.sin(an), 6, { speed: 1.3, spread: 0.3, size: 1.6 }) }
             emitAt(sparks, s, m.x, gy + 0.2, m.z, 0, 1, 0, 40, { speed: 1.0, spread: 1.4 })
-            emitAt(feath, s, m.x, gy + 0.9, m.z, 0, 1, 0, 14, { speed: 1.3, spread: 1.5 })
+            emitAt(feath, s, m.x, gy + 0.9, m.z, 0, 1, 0, 24, { speed: 1.3, spread: 1.5 })
+            emitAt(chips, s, m.x, gy + 0.2, m.z, 0, 1, 0, 50, { speed: 1.0, spread: 1.4, size: 1.2 })
+            set.ground?.stamp(m.x, m.z, 0.9, 0.95, 0.9, F.yaw)
           }
         }
         if (F.phase === 2) pel.yOff = bounce(s - F.landS) * (1 - sm(s - F.landS, 0.5, 0.9))
         pel.update(s, sd)
-        if (sd > 0 && Math.round(t * 240) % 6 === 0) { emitAt(embers, s, (hash(t * 91) - 0.5) * 16, -7, 18.6 + hash(t * 17 + 3) * 11, 0, 1, 0, 2, { speed: 2.4, spread: 0.5, size: 1.3 }) }
-        if (F.phase === 0 && sd > 0 && Math.round(t * 240) % 12 === 0) { const S = pel.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw); emitAt(dust, s, S.x - fx * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - fz * 0.45, 0, 0.7, 0, 2, { vel: v3(fx * S.speed * 0.12, 0, fz * S.speed * 0.12), size: 0.9 }) }
-        if (F.phase === 2 && sd > 0 && Math.round(t * 240) % 12 === 0) { const S = pel.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw); emitAt(dust, s, S.x - fx * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - fz * 0.45, 0, 0.7, 0, 2, { vel: v3(fx * S.speed * 0.12, 0, fz * S.speed * 0.12), size: 0.9 }) }
-        embers?.update(s); dust?.update(s); sparks?.update(s); feath?.update(s)
+        script.run(s)
+        if (sd > 0 && Math.round(t * 240) % 4 === 0 && F.phase !== 1 && pel.mode === 'bike') tyreFx(set, pel, s, { dust })
+        if (sd > 0 && Math.round(t * 240) % 6 === 0) { path.pos(J.SLIP + J.VEIN0 + hash(t * 91) * J.VEINW, (hash(t * 17 + 3) - 0.5) * 24, _pp); emitAt(embers, s, _pp.x, set.heightAt(_pp.x, _pp.z) + 0.1, _pp.z, 0, 1, 0, 3, { speed: 1.4, spread: 0.6, size: 1.3 }) }
+        embers?.update(s); dust?.update(s); sparks?.update(s); feath?.update(s); chips?.update(s); geys.update(s)
+        veinLights.forEach((L2, i) => { L2.intensity = 700 * (0.85 + 0.15 * Math.sin(t * 9 + i * 2) + 0.08 * Math.sin(t * 23 + i)) })
+        if (veinMat.userData?.u) veinMat.userData.u.uTime.value = t
         mid.copy(pel.pos); lights.follow(mid)
+        blob.place(0, set, pel.pos.x, pel.pos.z, F.yaw || path.yaw, 0.9, 1.9, true)
       },
       camera: camCuts,
       post(t) {
         const sNow = clock.s(t), slow = 1 - clamp((J.rate(sNow) - J.SLOW) / (1 - J.SLOW))
-        return { flash: flashOf([[0, 0.5, 10], [D04_TO, 0.2, 12], [D04_LAND, 0.35, 10]])(t), exposure: 0.92 - 0.1 * slow, sat: 1.08 + 0.1 * slow, lift: [0.01, 0, 0], gain: [1.03, 0.98, 0.95], bars: 0.1, vignette: 0.3 + 0.15 * slow, aberr: 0.0015 + 0.003 * slow }
+        return { flash: flashOf([[0, 0.5, 10], [D04_TO, 0.2, 12], [D04_LAND, 0.35, 10]])(t), exposure: 0.95 - 0.1 * slow, sat: 1.08 + 0.1 * slow, bars: 0.1, vignette: 0.3 + 0.15 * slow, aberr: 0.0015 + 0.003 * slow, shake: [0.0009 * Math.sin(t * 41) * (0.4 + slow), 0.0007 * Math.sin(t * 33 + 1) * (0.4 + slow)] }
       },
-      dispose() { pel.dispose(); embers?.dispose?.(); dust?.dispose?.(); sparks?.dispose?.(); feath?.dispose?.() },
+      dispose() { pel.dispose(); embers?.dispose?.(); dust?.dispose?.(); sparks?.dispose?.(); feath?.dispose?.(); chips?.dispose?.(); geys.dispose(); rampG.dispose(); veinG.dispose(); cwG.forEach((g) => g.dispose()) },
     }
   },
 }
@@ -922,7 +1162,7 @@ export const D05 = {
     const ovLat = (s) => 1.5 + 0.5 * Math.sin((TAU * s) / 40 + 0.9)
     const swapT = D05_SWAP
     C = chase(k, shot, {
-      oz: 34, pelLat, ovLat, pelSpeed: () => 11, ovSpeed: () => 11.3, pelS0: 0, ovS0: 0.5, shadowSize: 8,
+      corr: 2, L: 76, pelLat, ovLat, pelSpeed: () => 11, ovSpeed: () => 11.3, pelS0: 16, ovS0: 16.5, shadowSize: 8,
       pelUni: { paint: undefined }, ovUni: { paint: 'gold' },
       pelStyle(s, r) {
         if (r.mode === 'uni') {
@@ -932,7 +1172,7 @@ export const D05 = {
           r.wing = { L: { spread: sp, raise: tw + 0.2, flap: fl }, R: { spread: sp, raise: -tw + 0.2, flap: -fl } }
           r.crouch = 0.15 * (1 - bal); r.lean = clamp(u.th * 0.6, -0.5, 0.5)
           r.fluff = 0.5 * (1 - bal)
-          if (age > 3.9 && C) r.lookAt(camLens(C.pel.pos, -1.3, 1.1, -2.4)); else r.lookAt(null)
+          if (age > 3.9 && C) r.lookAt(atPFv(C.path, C.set, C.pel.pos, -1.0, 3.8, 1.15)); else r.lookAt(null)
         } else r.emo = { anger: 0.5, joy: 0.2 }
       },
       nanoStyle(s, r) { r.nemo = { joy: 0.4, shock: 0.5 }; if (C) r.nlookAt(C.ov.pos, 1.0) },
@@ -949,11 +1189,12 @@ export const D05 = {
         } else { r.emo = { smug: 0.8 }; r.pel.setGlitch?.(0) }
       },
     })
-    const { scene, set, pel, ov } = C
-    const camLens = (p, dx, dy, dz) => (camLens.v ||= v3()).set(p.x + dx, p.y + dy, p.z + dz)
-    const sparks = mkParticles(k, scene, set, 'sparks', 900, 3), dust = mkParticles(k, scene, set, 'dust', 400, 4), shards = mkParticles(k, scene, set, 'shards', 400, 12)
+    const { scene, set, pel, ov, path } = C
+    const A = (b, f, l, up) => atPF(path, set, b, f, l, up)
+    const glow = new GlowTrail(scene), uL = [underLight(scene), underLight(scene)], embers = mkParticles(k, scene, set, 'embers', 500, 9), tameOv = C.tame
+        const sparks = mkParticles(k, scene, set, 'sparks', 900, 3), dust = mkParticles(k, scene, set, 'dust', 400, 4), shards = mkParticles(k, scene, set, 'shards', 400, 12)
     if (dust) dust.tint.set(0.22, 0.2, 0.21)
-    const lavaList = [{ t: 0.4, x: 7, ahead: 8, h: 8, w: 0.7, dur: 1.2 }, { t: 2.0, x: -8, ahead: 7, h: 9, w: 0.8, dur: 1.2 }, { t: 3.9, x: 7, ahead: 6, h: 9, w: 0.8, dur: 1.4 }, { t: 5.6, x: -6.5, ahead: 6, h: 8, w: 0.7, dur: 1.2 }].map((b) => ({ ...b, z: 34 - 6 * b.t - b.ahead - 8, n: 50 }))
+    const lavaList = [{ t: 0.4, a: 9, l: -8, h: 8, w: 0.7, dur: 1.2 }, { t: 2.0, a: 9, l: 8, h: 9, w: 0.8, dur: 1.2 }, { t: 3.9, a: 9, l: -8, h: 9, w: 0.8, dur: 1.4 }, { t: 5.6, a: 9, l: 8, h: 8, w: 0.7, dur: 1.2 }].map((b) => { const p = path.pos(16 + 7 * b.t + b.a + 6, b.l, v3()); return { ...b, x: p.x, z: p.z, n: 50 } })
     const geys = new Geysers(k, scene, set, lavaList, { cols: 4 })
     const script = new Script(lavaList.map((b) => [clock.s(b.t), (s) => geys.burst(s, b)]))
     // vector-line burst when OVERFIT shatters
@@ -968,18 +1209,18 @@ export const D05 = {
     const burst = (r, s, n) => { const S = r.sim.state; emitAt(sparks, s, S.x, set.heightAt(S.x, S.z) + 0.5, S.z, 0, 1, 0, n, { speed: 1.2, spread: 1.5 }) }
     const T = D05_T
     const cuts = cutCam([
-      { t1: swapT, shake: shakeOf([[0, 0.012, 3]]), f(t, u, cam) { aimAt(k, cam, [mid.x + 2.2, 0.55, mid.z - lerp(4.0, 5.5, u)], [mid.x, 0.85, mid.z], 42) } },
-      { t1: T(D05_SWAP + 0.9), shake: shakeOf([[swapT, 0.03, 8]]), f(t, u, cam) { aimAt(k, cam, [mid.x + 3.5, 0.8, mid.z - 7.5 + u], [mid.x, 0.95, mid.z], 34) } },
-      { t1: T(D05_HIT - 1.0), f(t, u, cam) { aimAt(k, cam, [pel.pos.x + 1.7 - 0.4 * u, 1.05, pel.pos.z - 2.7], [pel.pos.x, 1.05, pel.pos.z], lerp(30, 26, u)) } },
-      { t1: T(D05_HIT - 0.5), f(t, u, cam) { aimAt(k, cam, [ov.pos.x - 1.4, 1.15, ov.pos.z - 2.3 + 0.3 * u], [ov.pos.x, 1.1, ov.pos.z], lerp(28, 24, u)) } },
-      { t1: T(D05_HIT + 1.2), shake: shakeOf([[T(D05_HIT), 0.04, 5]]), hh: 0.5, f(t, u, cam) { aimAt(k, cam, [ov.pos.x + 3.8, 0.5 + 0.4 * u, ov.pos.z - 5.0 + 0.6 * u], [ov.pos.x, 0.85, ov.pos.z], lerp(30, 34, u)) } },
-      { t1: T(D05_HIT + 2.6), f(t, u, cam) { aimAt(k, cam, [pel.pos.x - 1.3, 1.1, pel.pos.z - 2.4], [pel.pos.x, 1.08 - 0.05 * u, pel.pos.z], lerp(30, 24, u)) } },
-      { t1: 99, f(t, u, cam) { aimAt(k, cam, [pel.pos.x + 3.0 - 1.0 * u, 0.55 + 0.7 * u, pel.pos.z - 6.4], [pel.pos.x, 1.0, pel.pos.z], lerp(34, 38, u)) } },
+      { t1: swapT, shake: shakeOf([[0, 0.012, 3]]), f(t, u, cam) { aimAt(k, cam, A(mid, -lerp(3.8, 4.8, u), 1.2, 0.6), A(mid, 3, 0, 1.0), 44) } },
+      { t1: T(D05_SWAP + 0.9), shake: shakeOf([[swapT, 0.03, 8]]), f(t, u, cam) { aimAt(k, cam, A(mid, -2.5, -5.2 + u, 0.9), A(mid, 0.5, 0, 0.95), 34) } },
+      { t1: T(D05_HIT - 1.0), f(t, u, cam) { aimAt(k, cam, A(pel.pos, -2.2 - 0.3 * u, -3.9, 1.1), A(pel.pos, 0.4, 0, 1.05), lerp(30, 27, u)) } },
+      { t1: T(D05_HIT - 0.5), f(t, u, cam) { aimAt(k, cam, A(ov.pos, -2.4, 3.8, 1.2), A(ov.pos, 0.3, 0, 1.1), lerp(28, 25, u)) } },
+      { t1: T(D05_HIT + 1.2), shake: shakeOf([[T(D05_HIT), 0.04, 5]]), hh: 0.5, f(t, u, cam) { aimAt(k, cam, A(ov.pos, -4.2 + 1.6 * u, -6.0, 0.7 + 0.6 * u), A(ov.pos, 0.5, 0, 0.85), lerp(32, 36, u)) } },
+      { t1: T(D05_HIT + 2.6), f(t, u, cam) { aimAt(k, cam, A(pel.pos, -1.0, 3.8, 1.15), A(pel.pos, 0.3, 0, 1.08 - 0.05 * u), lerp(30, 25, u)) } },
+      { t1: 99, f(t, u, cam) { aimAt(k, cam, A(pel.pos, -4.8, -2.4 + 1.0 * u, 0.6 + 0.9 * u), A(pel.pos, 3, 0, 1.0), lerp(38, 42, u)) } },
     ], k)
     return {
       scene, clock,
       reset() {
-        pel.reset(); ov.reset(); sparks?.reset(); dust?.reset(); shards?.reset(); geys.reset(); script.reset()
+        set.reset?.(); pel.reset(); ov.reset(); sparks?.reset(); dust?.reset(); shards?.reset(); embers?.reset(); glow.reset(); geys.reset(); script.reset(); St.marks = 0
         St.swapped = St.shattered = false; lines.visible = false; lastS.v = 0; ov.pel.object.visible = true
       },
       update(t, dt) {
@@ -1000,6 +1241,7 @@ export const D05 = {
           emitAt(shards, s, St.c.x, St.c.y, St.c.z, 0, 1, 0, 260, { speed: 1.1, spread: 1.9, vel: v3(sx, 0.5, sz) })
           emitAt(sparks, s, St.c.x, St.c.y, St.c.z, 0, 1, 0, 200, { speed: 1.4, spread: 1.9, vel: v3(sx, 0, sz) })
           lines.visible = true
+          for (let i = 0; i < 26; i++) { const aa = hash(i * 3.3) * TAU, rr = 0.8 + hash(i * 7.1) * 5.5, mx = St.c.x + Math.cos(aa) * rr, mz = St.c.z + Math.sin(aa) * rr; set.ground?.stamp(mx, mz, 0.06, 0.8); glow.add(s + 0.25 + hash(i) * 0.5, mx, set.heightAt(mx, mz), mz, aa, v3(0, 1, 0)) }
         }
         if (St.shattered) {
           const tau = s - St.hitS
@@ -1013,14 +1255,16 @@ export const D05 = {
           lmat.opacity = 1 - sm(tau, 0.3, 1.6)
           if (tau > 1.7) lines.visible = false
         }
-        if (dt > 0 && Math.round(t * 240) % 12 === 0) for (const r of [pel, ov]) if (r.mode === 'bike') { const S = r.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw); emitAt(dust, s, S.x - fx * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - fz * 0.45, 0, 0.7, 0, 2, { vel: v3(fx * S.speed * 0.12, 0, fz * S.speed * 0.12), size: 0.9 }) }
-        if (dt > 0 && Math.round(t * 240) % 8 === 0) for (const r of [pel, ov]) if (r.mode === 'uni' && !(r.u.hit)) { emitAt(dust, s, r.u.x, set.heightAt(r.u.x, r.u.z) + 0.04, r.u.z, 0, 0.5, 0, 1, { vel: v3(Math.sin(r.u.yaw) * r.u.v * 0.1, 0, Math.cos(r.u.yaw) * r.u.v * 0.1), size: 0.7 }) }
+        if (dt > 0 && Math.round(t * 240) % 4 === 0) for (const r of [pel, ov]) tyreFx(set, r, s, { glow, dust, embers })
+        if (false) for (const r of [pel, ov]) if (r.mode === 'bike') { const S = r.sim.state, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw); emitAt(dust, s, S.x - fx * 0.45, set.heightAt(S.x, S.z) + 0.05, S.z - fz * 0.45, 0, 0.7, 0, 2, { vel: v3(fx * S.speed * 0.12, 0, fz * S.speed * 0.12), size: 0.9 }) }
+        if (false) for (const r of [pel, ov]) if (r.mode === 'uni' && !(r.u.hit)) { emitAt(dust, s, r.u.x, set.heightAt(r.u.x, r.u.z) + 0.04, r.u.z, 0, 0.5, 0, 1, { vel: v3(Math.sin(r.u.yaw) * r.u.v * 0.1, 0, Math.cos(r.u.yaw) * r.u.v * 0.1), size: 0.7 }) }
         if (ov.u && ov.u.fallen && !ov.u.hit && Math.round(t * 240) % 6 === 0) emitAt(sparks, s, ov.u.x, set.heightAt(ov.u.x, ov.u.z) + 0.6, ov.u.z, 0, 1, 0, 2, { speed: 0.6, spread: 1.6 })
-        sparks?.update(s); dust?.update(s); shards?.update(s); geys.update(s)
+        sparks?.update(s); dust?.update(s); shards?.update(s); geys.update(s); embers?.update(s); glow.update(s)
+        ;[pel, ov].forEach((r, i) => { uL[i].position.set(r.pos.x, r.pos.y + 0.2, r.pos.z); uL[i].intensity = ov.pel.object.visible || r === pel ? 11 : 0 })
         mid.copy(pel.pos).add(ov.pos).multiplyScalar(0.5)
-        C.lights.follow(mid)
+        C.lights.follow(mid); C.shade()
       },
-      camera: cuts,
+      camera(t, cam) { cuts(t, cam); tameOv(cam.position) },
       post(t) {
         const s = clock.s(t), age = s - D05_HIT
         const g = Math.max(t < 0.9 ? 0.85 * (1 - t / 0.9) : 0, 0.7 * env(t, swapT, 0.02, 0.35), age > 0 ? 0.9 * env(age, 0, 0.02, 0.6) : 0, ov.u && ov.u.fallen && !ov.u.hit ? 0.35 : 0)
@@ -1100,8 +1344,8 @@ export const D06 = {
         mid.copy(pel.pos).add(nano.pos).multiplyScalar(0.5)
         lights.follow(mid)
       },
-      camera: cuts,
-      post(t) { return { exposure: 1.02, sat: 1.12, lift: [0.015, 0.008, 0], gain: [1.06, 1.0, 0.9], bars: 0.1, vignette: 0.28, flash: flashOf([[0, 0.25, 10]])(t) } },
+      camera(t, cam) { cuts(t, cam) },
+      post(t) { return { exposure: 1.02, sat: 1.1, lift: [0.01, 0.006, 0], gain: [1.03, 1.0, 0.94], bars: 0.1, vignette: 0.28, flash: flashOf([[0, 0.25, 10]])(t) } },
       dispose() { pel.dispose(); nano.dispose(); mist?.dispose?.() },
     }
   },
@@ -1146,13 +1390,24 @@ export const D08 = {
     pel.object.position.set(0.3, set.heightAt(0.3, 0.4), 0.4); pel.object.rotation.y = Math.PI - 0.18
     const bike = mkBike(k, 'kid', { seed: 1 }); scene.add(bike.object)
     const bx = 1.35, bz = 0.15, bg = set.heightAt(bx, bz)
+
     const fish = new THREE.Mesh(k.particles ? k.particles.createFishGeometry(0.34) : new THREE.ConeGeometry(0.03, 0.3, 6), new THREE.MeshStandardMaterial({ vertexColors: !!k.particles, color: 0xffd060, metalness: 0.55, roughness: 0.32, emissive: new THREE.Color(1.0, 0.62, 0.1), emissiveIntensity: 0.55, side: THREE.DoubleSide }))
     fish.castShadow = true
     const bill = pel.socket('billTip'); if (bill) { fish.rotation.y = Math.PI; fish.position.set(0, -0.01, -0.02); bill.add(fish) } else { fish.visible = false }
-    const sparkles = mkParticles(k, scene, set, 'embers', 200, 3)
+    CURSET = set
+    const sand = mkParticles(k, scene, set, 'sand', 700, 3), puff = mkParticles(k, scene, set, 'dust', 200, 5)
+    if (sand) { sand.tint.set(0.95, 0.72, 0.45); sand.windX = 3.2 }
+    if (puff) puff.tint.set(0.95, 0.72, 0.45)
+    const prints = () => { // how he got here: footprints from the left, the bike's tracks beside them
+      const x0 = -9.5, z0 = -3.2, x1 = 0.1, z1 = 0.25, n = 24, dx = x1 - x0, dz = z1 - z0, yaw = Math.atan2(dx, dz), px = -Math.cos(yaw), pz = Math.sin(yaw)
+      for (let i = 0; i < n; i++) { const u = i / (n - 1), sd = i % 2 ? 1 : -1; set.ground?.foot(x0 + dx * u + px * sd * 0.14, z0 + dz * u + pz * sd * 0.14, yaw, 0.2, 0.9) }
+      for (let i = 0; i < 90; i++) { const u = i / 89, x = -11 + (bx + 11) * u, z = bz - 0.1 + 0.12 * Math.sin(u * 5); for (const d of [-0.42, 0.42]) set.ground?.track(x + d, z, Math.PI / 2, 0.05, 0.4) }
+    }
+    const SB = { fell: false }
+    prints()
     const st = { action: 'sit', emotion: {}, wing: {} }
     const lookP = v3(), camP = v3(), tmp = v3()
-    const camPos = (t, out) => out.set(lerp(-0.55, -0.42, sm(t, 0, 6)), lerp(1.15, 0.95, sm(t, 0, 6)), -(lerp(6.4, 3.0, sm(t, 0, 6.2)) - 0.45 * sm(t, 6.5, 9)))
+    const camPos = (t, out) => { const x = lerp(-0.55, -0.42, sm(t, 0, 6)), z = -(lerp(6.4, 3.0, sm(t, 0, 6.2)) - 0.45 * sm(t, 6.5, 9)); return out.set(x, Math.max(set.heightAt(x, z) + 0.55, lerp(1.15, 0.95, sm(t, 0, 6)) + set.heightAt(0.3, 0.4)), z) }
     const bikeA = { phi: -0.14, w: 0, hit: false, bounce: 0 }
     const stepBike = (t, dt) => {
       if (t < D08_FALL.T_REL) return
@@ -1171,7 +1426,7 @@ export const D08 = {
     const eye = v3()
     return {
       scene,
-      reset() { pel.reset(); bikeA.phi = -0.14; bikeA.w = 0; bikeA.hit = false; bikeA.bounce = 0; sparkles?.reset(); this.n = 0 },
+      reset() { set.reset?.(); prints(); SB.fell = false; sand?.reset(); puff?.reset(); pel.reset(); bikeA.phi = -0.14; bikeA.w = 0; bikeA.hit = false; bikeA.bounce = 0; this.n = 0 },
       update(t, dt) {
         set.update(t)
         stepBike(t, dt || 0)
@@ -1198,13 +1453,14 @@ export const D08 = {
         fish.scale.set(1, 1, 1 - 0.18 * bites)
         pel.update(dt || 1e-4, st)
         bike.update?.(dt || 0)
-        sparkles && Math.round(t * 240) % 24 === 0 && emitAt(sparkles, t, v3(1, 0.1, 1).x + (hash(t * 33) - 0.5) * 8, set.heightAt(0, 0) + 0.1, 1 + (hash(t * 7) - 0.5) * 6, 0, 1, 0, 1, { speed: 0.4, spread: 1.4, size: 0.8 })
-        sparkles?.update(t)
+        if (dt > 0 && Math.round(t * 240) % 8 === 0) emitAt(sand, t, -9 + hash(t * 31) * 4, set.heightAt(-8, 0) + 0.02, -4 + hash(t * 17 + 2) * 9, 1, 0.12, 0.04, 3, { speed: 1.3, spread: 0.25, size: 0.8, life: 1.2, area: 1.5 })
+        if (!SB.fell && bikeA.hit) { SB.fell = true; set.ground?.stamp(bx, bz - 0.25, 0.2, 0.85, 0.85, Math.PI / 2); set.ground?.stamp(bx - 0.4, bz - 0.35, 0.2, 0.7, 0.3, Math.PI / 2); emitAt(puff, t, bx, bg + 0.1, bz - 0.4, 0, 1, -0.3, 90, { speed: 1.3, spread: 1.4, size: 1.7 }) }
+        sand?.update(t); puff?.update(t)
         lights.follow(tmp.set(0, 0.5, 0.3))
       },
       camera(t, cam) {
         camPos(t, camP)
-        const look = tmp.set(0.3 - 0.1 * sm(t, 0, 9), lerp(0.8, 0.68, sm(t, 3, 8)), 0.4)
+        const look = tmp.set(0.3 - 0.1 * sm(t, 0, 9), lerp(0.8, 0.68, sm(t, 3, 8)) + set.heightAt(0.3, 0.4), 0.4)
         kit.aim(cam, camP, look, lerp(30, 24, sm(t, 0, 7)))
         kit.handheld(cam, t, 0.7, 4)
         if (t > 8.0) kit.shake(cam, t, 0.01 * Math.exp(-(t - 8.0) * 6), 9, 4)
@@ -1219,7 +1475,7 @@ export const D08 = {
         o.prompt(D08_L1, n1, t, { size: 52, y: 250, alpha: a, glow: 1.3, solidCursor: typing && !done1, cursor: !done1 || (n2 === 0 && true), prefix: true })
         if (n2 > 0 || done1) o.prompt(D08_L2, n2, t, { size: 52, y: 330, alpha: a, glow: 1.3, solidCursor: typing, prefix: false, x: 960 - D08_L1.length * 31.2 / 2 + 0 })
       },
-      dispose() { pel.dispose?.(); bike.dispose?.(); sparkles?.dispose?.(); fish.geometry.dispose() },
+      dispose() { pel.dispose?.(); bike.dispose?.(); sand?.dispose?.(); puff?.dispose?.(); fish.geometry.dispose() },
     }
   },
 }

@@ -44,14 +44,17 @@ export function build() {
       const streak = 0.5 + 0.5 * N.noise(u * 4 + s.id, v * 30, 4, 30)
       k *= 1 - 0.14 * streak * sv2
       let r = k * (1.06 + 0.04 * (sv2 - 0.5)), gg = k * (1.0 + 0.04 * (sv - 0.5)), b = k * (0.84 + 0.05 * sv2)
-      const moss = clamp(joint * (0.7 + 0.9 * (0.5 + 0.5 * N.fbm(u * 9 + 3, v * 9, 3, 9, 9))) + 0.6 * smooth(0.45, 0.75, 0.5 + 0.5 * N.fbm(u * 6 + 8, v * 6, 3, 6, 6)) * (1 - smooth(0.0, 0.06, dEdge)) * 1.2, 0, 1)
+      const moss = clamp(joint * (1.0 + 0.9 * (0.5 + 0.5 * N.fbm(u * 9 + 3, v * 9, 3, 9, 9))) + 0.6 * smooth(0.45, 0.75, 0.5 + 0.5 * N.fbm(u * 6 + 8, v * 6, 3, 6, 6)) * (1 - smooth(0.0, 0.06, dEdge)) * 1.2, 0, 1)
       r = lerp(r, 0.07 + 0.05 * fine, moss * 0.75); gg = lerp(gg, 0.17 + 0.07 * g, moss * 0.8); b = lerp(b, 0.045, moss * 0.75)
+      const lip = smooth(0.008, 0.02, dEdge) * (1 - smooth(0.02, 0.05, dEdge)) * (0.4 + 0.6 * sv2)
+      r *= 1 + 0.16 * lip; gg *= 1 + 0.15 * lip; b *= 1 + 0.12 * lip
       const dark = joint * (1 - moss) * 0.5
       o[0] = r * (1 - dark); o[1] = gg * (1 - dark); o[2] = b * (1 - dark)
       o[3] = lerp(0.82, 0.95, moss) - 0.1 * (1 - joint) * smooth(0.5, 0.9, sv)
     },
   })
   const mat = groundMaterial(surf, { key: 'citadel-stone', normalScale: 1.0, envMapIntensity: 0.8, spec: 0.5 })
+  mat.color.setRGB(1.08, 0.97, 0.82)
   const crown = (z) => 0.035 * (1 - (z / HW) * (z / HW))
   const heightAt = (x, z) => {
     const az = Math.abs(z)
@@ -75,6 +78,7 @@ export function build() {
 
   // ---- parapets: base wall + coping stones (merged), pedestal posts
   const pm = groundMaterial(surf, { key: 'citadel-wall', normalScale: 0.9, mix: 0.55, spec: 0.4 })
+  pm.color.setRGB(1.08, 0.97, 0.82)
   const geos = []
   const box = (x0, y0, z0, x1, y1, z1, rgb = [1, 1, 1]) => {
     const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0, Math.max(1, Math.round((x1 - x0) / 2)), 1, 1)
@@ -151,12 +155,65 @@ export function build() {
     d.position.set(x, crown(z) + s * 0.2, z); d.rotation.y = tr() * 6; d.scale.set(s * 1.3, s * 0.7, s)
   }, { cast: true }))
 
+
+  // ---- pennants on poles: verlet cloth, stepped at a fixed 1/60 s from t=0 (replays when t goes backwards)
+  const bc = document.createElement('canvas'); bc.width = 128; bc.height = 64
+  { const g = bc.getContext('2d'); g.fillStyle = '#7a1620'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#c9a24a'; g.fillRect(0, 6, 128, 4); g.fillRect(0, 54, 128, 4)
+    g.beginPath(); g.moveTo(30, 32); g.lineTo(52, 18); g.lineTo(74, 32); g.lineTo(52, 46); g.closePath(); g.fill(); g.fillStyle = '#7a1620'; g.beginPath(); g.arc(52, 32, 5, 0, 7); g.fill() }
+  const banTex = new THREE.CanvasTexture(bc); banTex.colorSpace = THREE.SRGBColorSpace
+  const banMat = new THREE.MeshStandardMaterial({ map: banTex, roughness: 0.85, side: THREE.DoubleSide })
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x3a2c1c, roughness: 0.7 })
+  const NU = 9, NV = 4, LEN = 1.5, WID = 0.55
+  const flags = []
+  for (let k = 0; k < 6; k++) {
+    const sg = k % 2 ? 1 : -1, px = X0 + 1 + (k * 3 + 1) * POSTS, pz = sg * (HW + PW / 2)
+    if (px > X1 - 2) break
+    const top = PH + 0.58 + 0.5 + 2.4
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, 2.9, 6), poleMat); pole.position.set(px, PH + 0.58 + 1.45, pz); pole.castShadow = true; root.add(pole)
+    const P = [], Q = [], rest = []
+    for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) { const x = (i / (NU - 1)) * LEN, w = WID * (1 - 0.9 * i / (NU - 1)), y = -((j / (NV - 1)) - 0.5) * w; P.push(new THREE.Vector3(px + x * 0.02, top + y - 0.3, pz + x)); Q.push(P[P.length - 1].clone()) }
+    const idx = (i, j) => i * NV + j, cons = []
+    for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) { if (i + 1 < NU) cons.push([idx(i, j), idx(i + 1, j), P[idx(i, j)].distanceTo(P[idx(i + 1, j)])]); if (j + 1 < NV) cons.push([idx(i, j), idx(i, j + 1), P[idx(i, j)].distanceTo(P[idx(i, j + 1)])]) }
+    const g = new THREE.BufferGeometry(), pos = new Float32Array(NU * NV * 3), uv = new Float32Array(NU * NV * 2), ix = []
+    for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) { uv[idx(i, j) * 2] = i / (NU - 1); uv[idx(i, j) * 2 + 1] = 1 - j / (NV - 1) }
+    for (let i = 0; i < NU - 1; i++) for (let j = 0; j < NV - 1; j++) { const a = idx(i, j), b = idx(i + 1, j), c = idx(i, j + 1), d = idx(i + 1, j + 1); ix.push(a, b, c, b, d, c) }
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(ix)
+    const mesh = new THREE.Mesh(g, banMat); mesh.frustumCulled = false; mesh.castShadow = true; root.add(mesh)
+    flags.push({ P, Q, cons, mesh, pin: [px, top - 0.3, pz], ph: k * 1.7, pz, px, top })
+  }
+  const initFlags = () => { for (const f of flags) { for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) { const x = (i / (NU - 1)) * LEN, w = WID * (1 - 0.9 * i / (NU - 1)), y = -((j / (NV - 1)) - 0.5) * w; const p = f.P[i * NV + j]; p.set(f.px, f.top + y - 0.3, f.pz + x * 0.0 + x * (f.pz > 0 ? 1 : 1)); f.Q[i * NV + j].copy(p) } } }
+  let simT = 0; initFlags()
+  const DT = 1 / 60, tmp = new THREE.Vector3()
+  const stepFlags = (t) => {
+    for (const f of flags) {
+      for (let n = 0; n < f.P.length; n++) {
+        const p = f.P[n], q = f.Q[n], i = Math.floor(n / NV)
+        if (i === 0) { p.set(f.px, f.top - 0.3 - ((n % NV) / (NV - 1) - 0.5) * WID, f.pz); q.copy(p); continue }
+        tmp.copy(p).sub(q).multiplyScalar(0.985)
+        const wph = t * 1.3 + f.ph + p.x * 0.08 + p.y * 0.3
+        const gust = 0.55 + 0.45 * Math.sin(wph) + 0.25 * Math.sin(t * 3.1 + f.ph * 2 + p.z * 0.9)
+        q.copy(p); p.add(tmp)
+        p.x += (1.6 + 3.4 * gust) * DT * DT * 2.4; p.z += 0.5 * Math.sin(t * 2.1 + i * 0.7 + f.ph) * DT * DT * 3; p.y += (-1.2 + 1.5 * Math.sin(t * 2.7 + i * 0.9 + f.ph)) * DT * DT * 1.6
+      }
+      for (let it = 0; it < 4; it++) for (const [a, b, L] of f.cons) {
+        const pa = f.P[a], pb = f.P[b]; tmp.copy(pb).sub(pa); const d = tmp.length() || 1e-6, diff = (d - L) / d
+        const ia = Math.floor(a / NV) === 0, ib = Math.floor(b / NV) === 0
+        if (ia && ib) continue
+        if (ia) pb.addScaledVector(tmp, -diff); else if (ib) pa.addScaledVector(tmp, diff); else { pa.addScaledVector(tmp, diff * 0.5); pb.addScaledVector(tmp, -diff * 0.5) }
+      }
+    }
+  }
+  const writeFlags = () => { for (const f of flags) { const a = f.mesh.geometry.attributes.position; f.P.forEach((p, n) => a.setXYZ(n, p.x, p.y, p.z)); a.needsUpdate = true; f.mesh.geometry.computeVertexNormals() } }
+  const simTo = (t) => { if (t < simT - 1e-6) { initFlags(); simT = 0 } let guard = 0; while (simT + DT <= t && guard++ < 20000) { simT += DT; stepFlags(simT) } writeFlags() }
+  simTo(0.0)
+
   // ---- mist wisps drifting across the bridge
   const mist = driftPoints({ count: 260, area: [90, 9, 26], center: [(X0 + X1) / 2, -2, 0], wind: [0.4, 0.05, 1.3], size: 3.2, color: [1.0, 0.92, 0.8], opacity: 0.075, seed: 17, swirl: 0.5, key: 'citadel-mist' })
   const motes = driftPoints({ count: 500, area: [60, 6, 14], center: [0, 0.4, 0], wind: [0.6, 0.15, 0.5], size: 0.012, color: [1.0, 0.9, 0.7], opacity: 0.55, seed: 18, swirl: 0.8, key: 'citadel-mote' })
   root.add(mist, motes)
 
   const update = (t) => {
+    simTo(t)
     wu.uTime.value = t
     mist.userData.u.uTime.value = t; motes.userData.u.uTime.value = t
   }

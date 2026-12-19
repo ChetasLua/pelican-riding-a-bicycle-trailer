@@ -3,6 +3,7 @@
 // lights, ballast gravel, reflective puddles with moving ripples, lit facade below the edge.
 // Roof: x in [-30,30], z in [-16,10.5]. Parapet cap runs along z=10.25 (and the other three edges).
 import * as THREE from 'three'
+import { driftPoints } from './common.js'
 import { makeNoise, bakeSurface, groundMaterial, makeTerrain, scatter, mulberry32, smooth, clamp, lerp, TAU, worldUV, beams, radialAlpha, blobGeometry, tex, h2, colorGeo } from './common.js'
 
 const N = makeNoise(31)
@@ -149,7 +150,11 @@ export function build() {
   })
   ripple.normal.repeat.set(1.2, 1.2)
   const alpha = radialAlpha(64, 0.5)
-  const pMat = new THREE.MeshStandardMaterial({ color: 0x04060a, roughness: 0.035, metalness: 0.0, normalMap: ripple.normal, normalScale: new THREE.Vector2(0.2, 0.2), alphaMap: alpha, transparent: true, opacity: 1, envMapIntensity: 1.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })
+  const rc = document.createElement('canvas'); rc.width = 128; rc.height = 128
+  { const g = rc.getContext('2d'), rr = mulberry32(5); g.fillStyle = '#000'; g.fillRect(0, 0, 128, 128)
+    for (let i = 0; i < 40; i++) { const x = rr() * 128, w = 1 + rr() * 3, len = 20 + rr() * 80, y = rr() * 128; const c = [[255, 170, 90], [120, 160, 255], [255, 240, 210], [255, 90, 60]][Math.floor(rr() * 4)]; const gr = g.createLinearGradient(0, y - len / 2, 0, y + len / 2); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(0.5, `rgba(${c[0]},${c[1]},${c[2]},${0.4 + rr() * 0.6})`); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x, y - len / 2, w, len) } }
+  const glowTex = new THREE.CanvasTexture(rc); glowTex.colorSpace = THREE.SRGBColorSpace
+  const pMat = new THREE.MeshStandardMaterial({ emissiveMap: glowTex, emissive: new THREE.Color(0.5, 0.5, 0.5), color: 0x04060a, roughness: 0.035, metalness: 0.0, normalMap: ripple.normal, normalScale: new THREE.Vector2(0.2, 0.2), alphaMap: alpha, transparent: true, opacity: 1, envMapIntensity: 1.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })
   pMat.customProgramCacheKey = () => 'night-puddle'
   puddles.forEach(([x, z, rx, rz], i) => {
     const m = new THREE.Mesh(blobGeometry(rx, rz, N, i + 3, 40, 0.25), pMat)
@@ -240,8 +245,8 @@ export function build() {
   const redMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.05, 0.03) })
   const red1 = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 8), redMat); red1.position.set(mx, MH + 6.1, mz); root.add(red1)
   const redMat2 = redMat.clone(); const red2 = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 8), redMat2); red2.position.set(mx, MH * 0.5, mz); root.add(red2)
-  const redL = new THREE.PointLight(0xff1a10, 0, 30, 2); redL.position.set(mx, MH * 0.5 + 0.4, mz); root.add(redL)
-  const redL2 = new THREE.PointLight(0xff1a10, 0, 25, 2); redL2.position.set(mx, MH + 5.8, mz); root.add(redL2)
+  const redL = new THREE.PointLight(0xff1a10, 0, 45, 2); redL.position.set(mx, MH * 0.5 + 0.4, mz); root.add(redL)
+  const redL2 = new THREE.PointLight(0xff1a10, 0, 45, 2); redL2.position.set(mx, MH + 5.8, mz); root.add(redL2)
   // guy wires
   const wires = []
   for (let i = 0; i < 3; i++) { const a = (i / 3) * TAU + 1.1; wires.push([[mx, MH * 0.82, mz], [mx + Math.cos(a) * 9, 0.05, mz + Math.sin(a) * 9], 0.008]) }
@@ -255,6 +260,37 @@ export function build() {
     const cap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.12, 12), steel); cap.position.set(x, 1.1 + (i % 3) * 0.3, z); add(cap)
   }
 
+
+  // ---- grime: soot gradients at the parapet foot and under units, rust streaks below the pipe
+  const gcv = document.createElement('canvas'); gcv.width = 8; gcv.height = 64
+  { const g = gcv.getContext('2d'); const im = g.createImageData(8, 64); for (let y = 0; y < 64; y++) for (let x = 0; x < 8; x++) { const a = Math.pow(1 - y / 63, 1.7); const k = (y * 8 + x) * 4; im.data[k + 3] = a * 255 } g.putImageData(im, 0, 0) }
+  const grimeTex = new THREE.CanvasTexture(gcv)
+  const grimeMat = new THREE.MeshBasicMaterial({ map: grimeTex, color: 0x050505, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+  grimeMat.customProgramCacheKey = () => 'night-grime'
+  const grime = (cx, cz, len, wid, rotY) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(len, wid), grimeMat); m.rotation.set(-Math.PI / 2, 0, rotY); m.position.set(cx, 0.004, cz); m.renderOrder = 1; root.add(m); return m }
+  grime(0, Z1 - PW - 0.55, X1 - X0, 1.1, 0)
+  grime(0, Z0 + PW + 0.55, X1 - X0, 1.1, Math.PI)
+  ;[[12, 0.5, 4.6, 3.4], [17, 3.6, 4, 3.2], [-21, -4, 3.4, 4], [-16, 4.2, 4.8, 4.8]].forEach(([x, z, w, d]) => { const m = new THREE.Mesh(new THREE.CircleGeometry(1, 24), grimeMat); m.rotation.x = -Math.PI / 2; m.scale.set(w * 0.8, d * 0.8, 1); m.position.set(x, 0.004, z); m.renderOrder = 1; root.add(m) })
+
+  // ---- cables: roof conduit runs on the deck, a sagging line tower->bulkhead, mast stay
+  const cableMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.6, metalness: 0.2 })
+  const cable = (pts, r, seg = 40) => { const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), seg, r, 5, false), cableMat); m.castShadow = true; root.add(m) }
+  const sag = (a, b, drop, n = 6) => { const out = []; for (let i = 0; i <= n; i++) { const t = i / n; out.push([lerp(a[0], b[0], t), lerp(a[1], b[1], t) - drop * 4 * t * (1 - t), lerp(a[2], b[2], t)]) } return out }
+  cable(sag([-16, 6.7, 4.2], [-24, 3.0, -9], 1.2), 0.012)
+  cable(sag([-16, 6.2, 4.2], [-22, 3.0, -9], 0.9), 0.01)
+  cable(sag([24, 20, 6.6], [30, 0.6, 10.5], 0.4), 0.008)
+  cable([[12, 0.4, -0.5], [13, 0.03, -3], [4, 0.03, -6], [-8, 0.03, -8.5], [-19, 0.03, -9], [-21.4, 0.9, -9]], 0.03, 60)
+  cable([[17, 0.4, 3], [16, 0.03, -1.5], [14, 0.03, -3], [13, 0.03, -3.4]], 0.025, 20)
+  cable([[-6, 0.03, -9.5], [-4, 0.03, -9.3], [-2, 0.03, -9.8]], 0.02, 10)
+
+  // ---- steam from the vent stacks, lit by the lamps
+  const steams = []
+  for (let i = 0; i < 4; i++) {
+    const x = -6 + i * 1.9, z = -10 + (i % 2) * 0.7, y = 1.2 + (i % 3) * 0.3
+    const st = driftPoints({ count: 70, area: [0.5, 3.2, 0.5], center: [x, y, z], wind: [0.5, 0, 0.1], rise: 1.1, size: 0.55, color: [0.8, 0.82, 0.88], opacity: 0.16, seed: 300 + i, swirl: 0.25, key: 'night-steam' })
+    root.add(st); steams.push(st)
+  }
+
   const reds = { a: 0, b: 0 }
   const update = (t) => {
     for (const f of fans) f.fan.rotation.y = f.dir * (t * f.spd)
@@ -262,7 +298,7 @@ export function build() {
     reds.a = pulse(0); reds.b = pulse(0.5)
     redMat.color.setRGB(0.04 + 14 * reds.a, 0.0 + 0.4 * reds.a, 0.01 + 0.3 * reds.a)
     redMat2.color.setRGB(0.04 + 10 * reds.b, 0.0 + 0.3 * reds.b, 0.01 + 0.2 * reds.b)
-    redL2.intensity = 140 * reds.a; redL.intensity = 100 * reds.b
+    redL2.intensity = 520 * reds.a; redL.intensity = 380 * reds.b; for (const st of steams) st.userData.u.uTime.value = t
     ripple.normal.offset.set((t * 0.011) % 1, (t * 0.007) % 1)
   }
   return { root, heightAt, update, riding: [1, 0, 0], camHint: { pos: [-5, 1.7, 0.5], look: [3, 0.1, 10.5], fov: 36 }, sun: { half: 18 }, info: { roof: [X0, X1, Z0, Z1], parapetTop: PH } }

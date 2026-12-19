@@ -39,6 +39,7 @@ function camPath(keys, o) {
 // =====================================================================================================================
 const KEY_SUN = [-0.8, 0.3, -0.45] // low sun from camera-left/behind: rim on the pelican, face lifted by the fill
 
+let lastStage = null
 function makeStage(k, shot, o = {}) {
   const { THREE, kit } = k
   const scene = new THREE.Scene()
@@ -58,7 +59,17 @@ function makeStage(k, shot, o = {}) {
   let ni = 0
   const ground = (x, z) => { const n = ns[ni = (ni + 1) & 3]; set.normalAt(-x, -z, n); return { y: set.heightAt(-x, -z), nx: -n.x, ny: n.y, nz: -n.z } }
   const disposables = []
-  return { k, THREE, kit, scene, W, set, lights, fill, H, ground, disposables }
+  // interaction marks: the shot frame is the world turned by PI, so x,z flip and headings gain PI
+  const G = set.ground
+  const mark = {
+    track: (x, z, yaw, w = 0.05, d = 0.7) => G?.track(-x, -z, yaw + Math.PI, w, d),
+    foot: (x, z, yaw, size = 0.16, d = 0.8) => G?.foot(-x, -z, yaw + Math.PI, size, d),
+    stamp: (x, z, r = 0.3, d = 0.8, rz = r, yaw = 0) => G?.stamp(-x, -z, r, d, rz, yaw + Math.PI),
+    ring(x, z, radius, n = 20, r = 0.12, d = 0.6) { for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; G?.stamp(-(x + Math.cos(a) * radius), -(z + Math.sin(a) * radius), r, d, r * 0.7, a) } },
+  }
+  const S = { k, THREE, kit, scene, W, set, lights, fill, H, ground, mark, disposables }
+  lastStage = S
+  return S
 }
 
 function makePel(S, variant = 'hero', seed = 1) {
@@ -331,8 +342,8 @@ function sitScene(k, shot, mode) {
   const bike = makeBike(S, { seed: 3 })
   bike.set({ wheelRoundness: 0, chainLinks: 0, pedalAttach: 0, flat: mode === 'A04' ? 1 : 0 })
   const paper = mode === 'A04' ? makePaper(S) : null
-  const sand = makePS(S, 'sand', 360, 11), dust = makePS(S, 'dust', 80, 12)
-  sand.tint.setRGB(1.5, 1.4, 1.25); dust.tint.setRGB(1.4, 1.3, 1.2)
+  const sand = makePS(S, 'sand', 900, 11), dust = makePS(S, 'dust', 80, 12)
+  sand.tint.setRGB(1.3, 1.08, 0.82); dust.tint.setRGB(1.25, 1.05, 0.82)
   const sch = makeSched()
   const gy0 = S.H(PEL_SIT.x, PEL_SIT.z)
   const springY = new kit.Spring(0.04, 2.5, 0.42), springX = new kit.Spring(0.04, 3.2, 0.5), springR = new kit.Spring(0, 2.0, 0.9)
@@ -342,8 +353,14 @@ function sitScene(k, shot, mode) {
   // bike stands on its flats, profile to the camera (facing +X)
   bike.object.position.set(BIKE_POS.x, S.H(BIKE_POS.x, BIKE_POS.z), BIKE_POS.z); bike.object.rotation.set(0, PI / 2, 0)
   if (mode === 'A04') {
+    sch.add(0.0, () => { // the slap leaves the sheet's own imprint, torn at the corners
+      S.mark.stamp(0, 0, 0.95, 0.5, 0.68, 0)
+      for (const [cx, cz] of [[-0.9, -0.62], [0.9, -0.62], [-0.9, 0.62], [0.9, 0.62]]) S.mark.stamp(cx, cz, 0.22, 0.8, 0.12, 0.5)
+    })
+    sch.add(0.22, () => { S.mark.ring(PEL_SIT.x, PEL_SIT.z, 0.62, 18, 0.16, 0.75); S.mark.ring(PEL_SIT.x, PEL_SIT.z, 0.95, 24, 0.12, 0.45) }) // sand pushed out as he inflates
+    sch.add(0.3, (t) => sand.emit(t, new THREE.Vector3(PEL_SIT.x, S.H(PEL_SIT.x, 0) + 0.04, PEL_SIT.z), new THREE.Vector3(0, 0.25, 1), 140, { area: 0.8, speed: 1.9, size: 2.6, spread: 1.5 }))
     sch.add(0.0, (t) => {
-      sand.emit(t, new THREE.Vector3(0, S.H(0, 0) + 0.03, 0), new THREE.Vector3(0.1, 1, 0.5), 300, { area: 1.0, speed: 1.6, size: 2.4, spread: 1.1 })
+      sand.emit(t, new THREE.Vector3(0, S.H(0, 0) + 0.03, 0), new THREE.Vector3(0.1, 1, 0.5), 520, { area: 1.0, speed: 1.8, size: 3.0, spread: 1.2 })
       dust.emit(t, new THREE.Vector3(0, S.H(0, 0) + 0.04, 0.1), new THREE.Vector3(0.2, 1, 0.6), 40, { area: 1.0, speed: 1.2, size: 1.8 })
     })
     sch.add(1.45, (t) => dust.emit(t, new THREE.Vector3(0.2, S.H(0, 0) + 0.03, 0), new THREE.Vector3(1, 0.4, 0), 10, { area: 0.7, speed: 1.0 }))
@@ -386,7 +403,7 @@ function sitScene(k, shot, mode) {
     const tilt = mode === 'A05' ? sm(rg(t, 0.3, 0.85)) * (1 - sm(rg(t, 0.98, 1.2))) : 0
     return {
       action: 'sit', look: lk, blink,
-      emotion: mode === 'A04' ? { shock, tired: 0.25 * sm(rg(t, 1, 2)) } : { tired: 0.3, smug: 0.8 * tilt + 0.05 },
+      emotion: mode === 'A04' ? { shock, tired: 0.25 * sm(rg(t, 1, 2)) } : { tired: 0.55, sad: 0.3, smug: 0.5 * tilt },
       lids: mode === 'A05' ? 0.12 : 0,
       fluff: mode === 'A04' ? 0.85 * Math.exp(-t * 1.6) : 0.0,
       bill: 0.02, wing: { L: { spread: 0.05 }, R: { spread: 0.05 } },
@@ -486,9 +503,11 @@ A06.build = function (k, shot) {
   const pel = makePel(S, 'hero', 1), bike = makeBike(S, { seed: 3 })
   bike.set({ wheelRoundness: 0, chainLinks: 0, pedalAttach: 0 })
   const FLAT = () => ({ y: 0, nx: 0, ny: 1, nz: 0 })
-  const sand = makePS(S, 'sand', 300, 21), dust = makePS(S, 'dust', 60, 22)
+  const sand = makePS(S, 'sand', 900, 21), dust = makePS(S, 'dust', 90, 22)
+  sand.tint.setRGB(1.3, 1.08, 0.82); dust.tint.setRGB(1.25, 1.05, 0.82)
   const sch = makeSched()
   const X0 = -0.6, Z0 = 0.0
+  let lastM = -1
   const anch = {}, ride = {}, feet = { L: new THREE.Vector3(), R: new THREE.Vector3() }
   let sim = null, injected = false, hit = false
   const look = new Lag3(THREE, 0.1), lookT = new THREE.Vector3()
@@ -535,8 +554,16 @@ A06.build = function (k, shot) {
       bill: 0.05 + 0.5 * sm(rg(t, 1.3, 1.6)), wing: { L: { spread: 0.1 + 0.8 * falling, flap: 0 }, R: { spread: 0.1 + 0.8 * falling, flap: 0 } },
     }
   })
-  sch.add(0.14, (t) => sand.emit(t, new THREE.Vector3(X0 + 0.15, gx(X0, Z0) + 0.02, Z0 + 0.2), new THREE.Vector3(-0.4, 0.7, 0.3), 7, { area: 0.08, size: 0.7 }))
-  sch.add(0.34, (t) => sand.emit(t, new THREE.Vector3(X0 + 0.4, gx(X0, Z0) + 0.02, Z0 - 0.2), new THREE.Vector3(-0.4, 0.7, -0.3), 7, { area: 0.08, size: 0.7 }))
+  // push-off: footprints + kicked sand at every plant, clunk = a puff of sand off both square wheels
+  for (const [tt, sd] of [[0.02, 'L'], [0.27, 'R']]) sch.add(tt, (t) => {
+    const f = feet[sd]; S.mark.foot(f.x, f.z, PI / 2, 0.2, 0.9)
+    sand.emit(t, new THREE.Vector3(f.x, gx(f.x, f.z) + 0.03, f.z), new THREE.Vector3(-1, 0.6, 0.2), 26, { area: 0.1, speed: 1.2, size: 1.8 })
+  })
+  for (const [tt, g2] of [[0.51, 1.4], [0.96, 1.0], [1.5, 1.1]]) sch.add(tt, (t) => {
+    const s = sim.state, hx = Math.sin(s.yaw), hz = Math.cos(s.yaw)
+    for (const o of [-0.425, 0.425]) { const x = s.x + hx * o, z = s.z + hz * o; sand.emit(t, new THREE.Vector3(x, gx(x, z) + 0.03, z), new THREE.Vector3(-0.3, 1, 0.5), Math.round(70 * g2), { area: 0.07, speed: 1.3, size: 2.2, spread: 0.9 }); S.mark.stamp(x, z, 0.1, 0.95, 0.2, s.yaw) }
+    dust.emit(t, new THREE.Vector3(s.x, gx(s.x, s.z) + 0.05, s.z + 0.1), new THREE.Vector3(-0.2, 0.7, 0.8), 8, { area: 0.4, speed: 0.8, size: 1.6 })
+  })
   const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset(); dust.reset() }
   reset()
   // chase the bike along the sand, then push in at the crash
@@ -550,11 +577,18 @@ A06.build = function (k, shot) {
         sim.step(dt, { targetSpeed: A06_V, skill: t < A06_T0 ? 0.9 : A06_SK, steer: 0 })
         const s = sim.state
         if (s.lean > 1.38) { s.lean = 1.38; if (s.leanRate > 0) s.leanRate = -s.leanRate * 0.22 }
+        const qm = Math.floor(t * 60)
+        if (qm !== lastM) { // square-stepped tracks: a dash wherever a flat sits on the sand
+          lastM = qm
+          if (s.bumpY < 0.02 && !hit) { const hx = Math.sin(s.yaw), hz = Math.cos(s.yaw); for (const o of [-0.425, 0.425]) S.mark.track(s.x + hx * o, s.z + hz * o, s.yaw, 0.06, 0.9) }
+        }
         if (s.lean > 1.3 && !hit) {
           hit = true
           bike.object.updateMatrixWorld(true); bike.anchors(anch)
           const p = anch.seat
-          sand.emit(t, new THREE.Vector3(p.x + 0.1, gx(p.x, p.z) + 0.03, p.z + 0.1), new THREE.Vector3(0.2, 0.8, 0.9), 150, { area: 0.35, speed: 1.4, size: 1.4, spread: 0.9 })
+          S.mark.stamp(p.x, p.z + 0.15, 0.55, 1.0, 0.3, 0.2); S.mark.stamp(s.x, s.z + 0.05, 0.9, 0.7, 0.12, s.yaw) // body + frame dragged into the dune
+          sand.emit(t, new THREE.Vector3(p.x - 0.3, gx(p.x, p.z) + 0.03, p.z + 0.1), new THREE.Vector3(-0.2, 0.7, 0.9), 220, { area: 0.5, speed: 1.6, size: 2.6, spread: 1.0 })
+          sand.emit(t, new THREE.Vector3(p.x + 0.1, gx(p.x, p.z) + 0.03, p.z + 0.1), new THREE.Vector3(0.2, 0.8, 0.9), 320, { area: 0.35, speed: 1.6, size: 3.0, spread: 1.1 })
           dust.emit(t, new THREE.Vector3(p.x, gx(p.x, p.z) + 0.04, p.z + 0.1), new THREE.Vector3(0.2, 0.9, 0.8), 18, { area: 0.4, speed: 1.0, size: 1.1 })
         }
       }
@@ -632,15 +666,19 @@ export const A08 = {
     const pel = makePel(S, 'hero', 1), bike = makeBike(S, { seed: 3 })
     bike.set({ wheelRoundness: 0, chainLinks: 0, pedalAttach: 0 })
     const FLAT = () => ({ y: 0, nx: 0, ny: 1, nz: 0 })
-    const sand = makePS(S, 'sand', 200, 41)
+    const sand = makePS(S, 'sand', 800, 41)
+    sand.tint.setRGB(1.3, 1.08, 0.82)
     const sch = makeSched()
+    let lastM = -1
     const X0 = -0.05, anch = {}, ride = {}, rideFree = {}
     let sim = null
     const frozen = new THREE.Vector3(), fz = { y: 0, v: 0, bounced: false }
     const look = new Lag3(THREE, 0.1), lookT = new THREE.Vector3()
     const gyAt = (x) => S.H(x, 0)
     const mkSim = () => { sim = k.bikesim.createBikeSim({ ground: FLAT, x: X0, z: 0, yaw: PI / 2, roundness: 0, seed: 5, speed: 0 }); fz.y = 0; fz.v = 0; fz.bounced = false }
-    sch.add(0.6, (t) => sand.emit(t, new THREE.Vector3(X0 + 0.0, gyAt(X0) + 0.03, 0.15), new THREE.Vector3(-0.3, 0.8, 0.6), 60, { area: 0.25, speed: 1.2, size: 1.3 }))
+    sch.add(0.5, (t) => { for (const o of [-0.42, 0.42]) sand.emit(t, new THREE.Vector3(X0 + o, gyAt(X0) + 0.03, 0), new THREE.Vector3(-1, 0.5, 0.3), 90, { area: 0.08, speed: 1.8, size: 2.4, spread: 0.7 }); S.mark.stamp(X0, 0, 0.5, 0.8, 0.1, PI / 2) }) // wheels dig out of the sand
+    sch.add(0.6, (t) => { sand.emit(t, new THREE.Vector3(X0 - 0.1, gyAt(X0) + 0.03, 0.05), new THREE.Vector3(-0.3, 0.8, 0.6), 260, { area: 0.3, speed: 1.5, size: 2.8, spread: 1.1 }); S.mark.stamp(X0 - 0.1, 0.0, 0.42, 1.0, 0.3, PI / 2); S.mark.stamp(X0 - 0.45, 0.0, 0.2, 0.7, 0.45, PI / 2 + 0.3) }) // his landing, tail-first
+    sch.add(0.71, (t) => { const x = sim.state.x; for (const o of [-0.425, 0.425]) sand.emit(t, new THREE.Vector3(x + o, gyAt(x) + 0.03, 0), new THREE.Vector3(-0.4, 1, 0.3), 70, { area: 0.07, speed: 1.4, size: 2.2 }) })
     let rockPhase = 0
     const stepper = pelStepper(pel, (t, dt) => {
       const s = sim.state
@@ -666,7 +704,7 @@ export const A08 = {
         look: look.step(lookT, dt), wing: { L: { spread: 0.5 + 0.2 * Math.sin(t * 25), flap: 0.5 * Math.sin(t * 23) }, R: { spread: 0.5, flap: -0.5 * Math.sin(t * 21) } },
       }
     })
-    const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset(); rockPhase = 0 }
+    const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset(); rockPhase = 0; lastM = -1 }
     reset()
     const camK = camPath([[0, X0 + 1.2, 0.55, 3.3, X0 + 0.1, 0.55, 0, 38], [1, X0 + 1.3, 0.5, 3.2, X0 + 0.5, 0.5, 0, 36]])
     return {
@@ -677,6 +715,8 @@ export const A08 = {
           if (t >= A08_GO && !sim.state._go) { sim.state._go = true; sim.state.speed = 2.6 }
           if (t >= A08_GO) sim.step(dt, { pedal: 0, skill: 1, steer: 0 })
           rockPhase += dt
+          const qm = Math.floor(t * 60)
+          if (t >= A08_GO && qm !== lastM) { lastM = qm; const s0 = sim.state; if (s0.bumpY < 0.03) for (const o of [-0.425, 0.425]) S.mark.track(s0.x + o, 0, PI / 2, 0.06, 0.9) }
         }
         // before he leaves, the bike rocks with every pedal stroke (it cannot go anywhere)
         const s = sim.state
@@ -755,42 +795,50 @@ export const A10 = {
     wheel.add(parts.frontWheel)
     parts.frontWheel.position.set(0, 0, 0)
     bike.object.visible = false
-    const sand = makePS(S, 'sand', 200, 51)
-    let wm = null
-    const wz = 0.3
-    const mk = () => { wm = makeWheelRoll(A10_V0, A10_OPT) }
+    const sand = makePS(S, 'sand', 1400, 51), dust = makePS(S, 'dust', 80, 52)
+    sand.tint.setRGB(1.3, 1.08, 0.82); dust.tint.setRGB(1.25, 1.05, 0.82)
+    let wm = null, lastM = -1, flatDone = false
+    const ZS = 6.0, XS = 7.0 // the dune face: local +x is world -x, the slope drops toward local -x
+    const mk = () => { wm = makeWheelRoll(A10_V0, A10_OPT); lastM = -1; flatDone = false }
     mk()
     const sch = makeSched()
-    const X0 = -2.0
+    const qz = new THREE.Quaternion(), qx = new THREE.Quaternion(), qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -PI / 2)
+    const AXZ = new THREE.Vector3(0, 0, 1), AXX = new THREE.Vector3(1, 0, 0)
     const place = () => {
       const h = wm.height(), phi = wm.lean + wm.wob, wt = 0.03
-      const x = X0 + wm.x, ground = S.H(x, wz)
-      const cy = ground + h * Math.cos(phi) + wt * Math.sin(phi)
-      wheel.position.set(x, cy, wz - h * Math.sin(phi) * 0.9 + wt * 0.0)
-      wheel.quaternion.setFromEuler(new THREE.Euler(phi, PI / 2, 0, 'ZYX'))
-      wheel.rotation.set(0, PI / 2, 0)
-      wheel.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), phi).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), PI / 2))
+      const x = XS - wm.x, ground = S.H(x, ZS)
+      const ps = Math.atan2(S.H(x + 0.15, ZS) - S.H(x - 0.15, ZS), 0.3) // dune slope under the wheel
+      const cy = ground + (h * Math.cos(phi) + wt * Math.sin(phi)) / Math.cos(ps)
+      wheel.position.set(x, cy, ZS - h * Math.sin(phi) * 0.9)
+      qz.setFromAxisAngle(AXZ, ps); qx.setFromAxisAngle(AXX, -phi)
+      wheel.quaternion.copy(qz).multiply(qx).multiply(qy)
       bike.set({ wheelF: wm.th })
     }
-    const reset = () => { mk(); sand.reset(); sch.reset() }
-    for (const c of A10_CLUNKS) sch.add(c, (t) => { const x = X0 + wm.x; sand.emit(t, new THREE.Vector3(x, S.H(x, wz) + 0.02, wz), new THREE.Vector3(0.0, 1, 0.2), 8, { area: 0.06, speed: 0.6, size: 0.7 }) })
+    const reset = () => { mk(); sand.reset(); dust.reset(); sch.reset() }
+    A10_CLUNKS.forEach((c, i) => sch.add(c, (t) => {
+      const x = XS - wm.x, last = i === A10_CLUNKS.length - 1
+      sand.emit(t, new THREE.Vector3(x + 0.1, S.H(x, ZS) + 0.03, ZS), new THREE.Vector3(0.7, 0.8, 0.2), last ? 260 : 80, { area: 0.1, speed: last ? 1.5 : 1.1, size: last ? 3 : 2.2, spread: 0.9 })
+      if (last) { dust.emit(t, new THREE.Vector3(x, S.H(x, ZS) + 0.08, ZS), new THREE.Vector3(0.3, 0.7, 0.6), 26, { area: 0.25, speed: 0.9, size: 2.0 }); S.mark.stamp(x, ZS, 0.38, 1.0, 0.38, 0); S.mark.stamp(x, ZS + 0.12, 0.3, 0.6, 0.18, PI / 2) }
+    }))
+    // the wheel shakes the dune face loose: a sand slide pours down the slope behind it
+    for (let i = 0; i < 12; i++) sch.add(0.06 + 0.07 * i, (t) => { const x = XS + 0.2 - 0.12 * i; sand.emit(t, new THREE.Vector3(x + 0.3, S.H(x + 0.3, ZS) + 0.12, ZS + (i % 3 - 1) * 0.12), new THREE.Vector3(-1, -0.25, 0.05), 45, { area: 0.55, speed: 1.1, size: 2.4, spread: 0.45 }) })
     reset(); place()
-    // low camera at the sand: the wheel comes out of the glare, crosses in front of the lens, camera whips round to follow
-    const camX = (t) => lerp(0.0, 0.7, sm(rg(t, 0.2, 1.0)))
     return {
       scene: S.scene, reset,
       update(t, dt) {
         S.set.update(shot.start + t)
         if (dt > 0) wm.step(dt)
-        place(); sch.run(t); sand.update(t)
+        place(); sch.run(t)
+        const qm = Math.floor(t * 60)
+        if (qm !== lastM) { lastM = qm; if (Math.abs(wm.dh()) < 0.08 && wm.lean < 0.2) S.mark.track(XS - wm.x, ZS, -PI / 2, 0.045, 0.9); if (wm.lean > 1.3 && !flatDone) { flatDone = true } }
+        sand.update(t); dust.update(t)
       },
       camera(t, cam) {
-        const wx = X0 + wm.x
-        // camera sits near the wheel's line, looks at it with a lead; late in the shot it frames the toppled wheel
-        const cx = -0.3 + 0.0 * t
-        kit.aim(cam, [0.2, 0.2, 1.2], [lerp(wx, wx + 0.4, 0.3), 0.2, wz], lerp(46, 40, sm(rg(t, 0, 1))))
+        const wx = XS - wm.x
+        const cx = 6.1, cz = ZS + 1.25, cy = S.H(cx, cz) + 0.28
+        kit.aim(cam, [cx, cy, cz], [lerp(wx, wx - 0.4, 0.3), S.H(wx, ZS) + 0.22, ZS], lerp(46, 38, sm(rg(t, 0, 1))))
         kit.handheld(cam, t, 1.6)
-        kit.shake(cam, t, 0.01, 14, 4)
+        kit.shake(cam, t, 0.008 + 0.02 * bump(t, 0.915, 0.08), 14, 4)
       },
       post: () => ({ bars: 0.1, grain: 0.04 }),
       overlay(t, o) { hudBig(o, 'v0.4', 1) },
@@ -828,14 +876,15 @@ export const A09 = {
     const pel = makePel(S, 'hero', 1), bike = makeBike(S, { seed: 3 })
     bike.set({ wheelRoundness: 0, chainLinks: 0, pedalAttach: 0 })
     const FLAT = () => ({ y: 0, nx: 0, ny: 1, nz: 0 })
-    const sand = makePS(S, 'sand', 520, 61), dust = makePS(S, 'dust', 60, 62)
-    sand.tint.setRGB(1.5, 1.4, 1.25); dust.tint.setRGB(1.4, 1.3, 1.2)
+    const sand = makePS(S, 'sand', 1500, 61), dust = makePS(S, 'dust', 90, 62)
+    sand.tint.setRGB(1.3, 1.08, 0.82); dust.tint.setRGB(1.25, 1.05, 0.82)
+    let nextDrip = 0, lastM = -1
     let sim = null, tau = 0, landed = false, landTau = 0
     const X0 = -0.5, anch = {}, ride = {}
     const look = new Lag3(THREE, 0.1), lookT = new THREE.Vector3()
     const body = { x: 0, y: 0, vx: 0, vy: 0, pitch: 0, flying: false }
     const gyAt = (x) => S.H(x, 0)
-    const mkSim = () => { sim = k.bikesim.createBikeSim({ ground: FLAT, x: X0, z: 0, yaw: PI / 2, roundness: 0, seed: 5, speed: A09_V }); tau = 0; landed = false; body.flying = false; body.pitch = 0 }
+    const mkSim = () => { sim = k.bikesim.createBikeSim({ ground: FLAT, x: X0, z: 0, yaw: PI / 2, roundness: 0, seed: 5, speed: A09_V }); tau = 0; landed = false; body.flying = false; body.pitch = 0; nextDrip = 0; lastM = -1 }
     const sch = makeSched()
     const bikeAnch = new THREE.Vector3()
     const stepper = pelStepper(pel, (t, dt) => {
@@ -894,11 +943,17 @@ export const A09 = {
             const tip = pel.socket('billTip')
             const p = new THREE.Vector3()
             if (tip) wpos(tip, p); else p.set(pel.object.position.x, g0, 0)
-            sand.emit(tau, new THREE.Vector3(p.x, g0 + 0.03, 0), new THREE.Vector3(0.9, 0.6, 0.35), 300, { area: 0.08, speed: 1.6, size: 2.4, spread: 0.9 })
-            sand.emit(tau, new THREE.Vector3(p.x, g0 + 0.03, 0), new THREE.Vector3(0.2, 0.9, -0.4), 120, { area: 0.12, speed: 1.0, size: 2.0, spread: 1.0 })
+            // crater: bill + breast + the long drag of the body, plus the bike's own tracks led up to it
+            S.mark.stamp(p.x, 0, 0.26, 1.0, 0.2, 0); S.mark.stamp(p.x - 0.45, 0, 0.55, 0.85, 0.3, PI / 2); S.mark.stamp(p.x + 0.35, 0, 0.5, 0.9, 0.12, PI / 2); S.mark.stamp(p.x - 1.0, 0, 0.3, 0.5, 0.45, PI / 2)
+            nextDrip = tau + 0.12
+            sand.emit(tau, new THREE.Vector3(p.x, g0 + 0.03, 0), new THREE.Vector3(0.9, 0.6, 0.35), 620, { area: 0.1, speed: 1.9, size: 3.2, spread: 0.9 })
+            sand.emit(tau, new THREE.Vector3(p.x, g0 + 0.03, 0), new THREE.Vector3(0.2, 0.9, -0.4), 280, { area: 0.15, speed: 1.2, size: 2.8, spread: 1.0 })
             dust.emit(tau, new THREE.Vector3(p.x, g0 + 0.05, 0), new THREE.Vector3(0.6, 0.6, 0), 14, { area: 0.2, speed: 0.9, size: 1.5 })
           }
         }
+        // sand falling off his face after the plant
+        if (landed) { while (nextDrip <= tau && nextDrip < 1.4) { const tp = pel.socket('billTip'), q2 = new THREE.Vector3(); if (tp) wpos(tp, q2); else q2.set(pel.object.position.x, 0, 0); sand.emit(nextDrip, new THREE.Vector3(q2.x, Math.max(q2.y, gyAt(q2.x) + 0.05), q2.z), new THREE.Vector3(0.1, -0.6, 0.2), 9, { area: 0.08, speed: 0.4, size: 1.8, spread: 1.2 }); nextDrip += 0.05 } }
+        { const qm = Math.floor(tau * 120); if (qm !== lastM) { lastM = qm; const s0 = sim.state; if (tau < 0.2 && s0.bumpY < 0.03) for (const o of [-0.425, 0.425]) S.mark.track(s0.x + o, 0, PI / 2, 0.06, 0.9) } }
         sim.applyTo(bike); bike.object.position.y += gyAt(sim.state.x)
         bike.update(dt * rate9(t))
         stepper.step(tau, dtau, dt === 0)
@@ -934,9 +989,14 @@ export const A11 = {
     const pel = makePel(S, 'hero', 1)
     const bike = makeBike(S, { seed: 7 }); bike.set({ wheelRoundness: 0 })
     const wheel = new THREE.Group(); S.W.add(wheel); wheel.add(bike.parts().frontWheel); bike.parts().frontWheel.position.set(0, 0, 0); bike.object.visible = false
-    const sand = makePS(S, 'sand', 160, 71)
+    const sand = makePS(S, 'sand', 700, 71)
+    sand.tint.setRGB(1.3, 1.08, 0.82)
+    let lastM = -1
     const sch = makeSched()
-    sch.add(A11_KICK, (t) => sand.emit(t, new THREE.Vector3(0.55, S.H(0.55, 0.1) + 0.03, 0.1), new THREE.Vector3(1, 0.5, 0.1), 16, { area: 0.1, speed: 1.0, size: 0.9 }))
+    sch.add(0.0, () => { S.mark.foot(-0.3, 0.115, PI / 2, 0.2, 0.9); S.mark.foot(-0.3, -0.115, PI / 2, 0.2, 0.9) })
+    sch.add(A11_KICK - 0.02, (t) => { S.mark.stamp(-0.1, 0.2, 0.3, 0.7, 0.1, PI / 2); sand.emit(t, new THREE.Vector3(-0.1, S.H(-0.1, 0.2) + 0.03, 0.2), new THREE.Vector3(1, 0.4, 0.1), 80, { area: 0.12, speed: 1.6, size: 2.4, spread: 0.7 }) })
+    for (const [k2, tt] of [[0, 0.57], [1, 0.78], [2, 0.99]]) sch.add(tt, (t) => { S.mark.foot(-0.3, -0.115, PI / 2, 0.2, 0.95); sand.emit(t, new THREE.Vector3(-0.3, S.H(-0.3, 0) + 0.03, -0.1), new THREE.Vector3(0, 1, -0.2), 50, { area: 0.12, speed: 1.2, size: 2.2, spread: 1.0 }) })
+    sch.add(A11_KICK, (t) => sand.emit(t, new THREE.Vector3(0.55, S.H(0.55, 0.1) + 0.03, 0.1), new THREE.Vector3(1, 0.5, 0.1), 90, { area: 0.1, speed: 1.4, size: 2.2 }))
     let wm = null, kicked = false
     const wz = 0.1, wx0 = 0.55
     const look = new Lag3(THREE, 0.08), lookT = new THREE.Vector3()
@@ -968,7 +1028,7 @@ export const A11 = {
       wheel.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), phi).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), PI / 2))
       bike.set({ wheelF: wm.th })
     }
-    const reset = () => { wm = makeWheelRoll(0.0001, { th0: 0.0 }); kicked = false; pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset() }
+    const reset = () => { lastM = -1; wm = makeWheelRoll(0.0001, { th0: 0.0 }); kicked = false; pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset() }
     reset(); place()
     const camK = camPath([[0, 0.2, 0.7, 3.5, 0.2, 0.5, 0, 36], [1, 0.6, 0.65, 3.3, 0.5, 0.5, 0.1, 34]])
     return {
@@ -978,6 +1038,8 @@ export const A11 = {
         if (!kicked && t >= A11_KICK) { kicked = true; wm.om = A11_V0 / wm.height() }
         if (dt > 0 && kicked) wm.step(dt)
         place(); sch.run(t); stepper.step(t, dt, dt === 0); sand.update(t)
+        const qm = Math.floor(t * 60)
+        if (kicked && qm !== lastM) { lastM = qm; if (Math.abs(wm.dh()) < 0.08 && wm.lean < 0.2) S.mark.track(wx0 + wm.x, wz, PI / 2, 0.045, 0.9) }
       },
       camera(t, cam) { camK(t, cam, kit); kit.handheld(cam, t, 1.5); kit.shake(cam, t, 0.014 * bump(t, A11_KICK + 0.02, 0.07) + 0.006 * bump(t, 0.6, 0.2), 12, 2) },
       post: () => ({ bars: 0.1, grain: 0.04 }),
@@ -1021,10 +1083,21 @@ export const A12 = {
     const gy = S.H(0, 0)
     const fish = k.particles.createFishInstances(1, 0.36); S.W.add(fish); S.disposables.push({ dispose() { fish.userData.dispose() } })
     const glow = new THREE.PointLight(0xffc040, 0, 1.6, 2); S.W.add(glow)
-    const sand = makePS(S, 'sand', 220, 81), sparks = makePS(S, 'embers', 90, 82)
+    const sand = makePS(S, 'sand', 900, 81), sparks = makePS(S, 'embers', 60, 82)
+    sand.tint.setRGB(1.3, 1.08, 0.82)
+    fish.material.emissiveIntensity = 0.22; fish.scale.setScalar(1.35)
+    let nextDrip = 0
+    const tipP = new THREE.Vector3()
     const sch = makeSched()
     const bill = new THREE.Vector3()
-    sch.add(1.2, (t) => sand.emit(t, new THREE.Vector3(0.62, gy + 0.03, 0.45), new THREE.Vector3(0.7, 0.7, 0.1), 70, { area: 0.12, speed: 1.2, size: 1.3 }))
+    sch.add(0.0, () => { S.mark.foot(-0.1, 0.0, 0.45, 0.2, 0.9); S.mark.foot(0.1, 0.0, 0.45, 0.2, 0.9) })
+    sch.add(1.0, (t) => { S.mark.stamp(0.62, 0.5, 0.09, 0.9, 0.05, 0.5); sand.emit(t, new THREE.Vector3(0.62, S.H(0.62, 0.5) + 0.03, 0.5), new THREE.Vector3(0, 1, 0), 40, { area: 0.05, speed: 0.9, size: 1.8, spread: 1.0 }) })
+    for (const [x, z, tt] of [[1.14, 0.45, 1.42], [1.64, 0.4, 1.85], [2.04, 0.35, 2.3]]) sch.add(tt, (t) => { S.mark.stamp(x, z, 0.08, 0.85, 0.04, 0.5); sand.emit(t, new THREE.Vector3(x, S.H(x, z) + 0.03, z), new THREE.Vector3(0, 1, 0), 24, { area: 0.04, speed: 0.8, size: 1.6 }) })
+    for (let i = 0; i < 9; i++) sch.add(1.04 + i * 0.05, () => { // belly drag as he skids into the lunge
+      const u = Math.min(1, i / 7), x = 0.42 * u + 0.1 * (i > 7 ? 1 : 0), z = 0.32 * u + 0.08 * (i > 7 ? 1 : 0); S.mark.stamp(x, z, 0.3, 0.75, 0.16, 0.45)
+    })
+    sch.add(1.24, () => { S.mark.foot(0.42, 0.28, 0.25, 0.2, 0.9); S.mark.foot(0.55, 0.38, 0.25, 0.2, 0.9) })
+    sch.add(1.2, (t) => sand.emit(t, new THREE.Vector3(0.62, gy + 0.03, 0.45), new THREE.Vector3(0.7, 0.7, 0.1), 380, { area: 0.15, speed: 1.6, size: 3.0, spread: 1.0 }))
     for (let i = 0; i < 18; i++) sch.add(FISH.spawn + 0.025 * i, (t) => { const f = fishAt(t, gy, {}); sparks.emit(t, new THREE.Vector3(f.x, f.y, f.z), new THREE.Vector3(0, 1, 0), 3, { area: 0.05, speed: 0.4, size: 1.2 }) })
     for (let i = 0; i < 6; i++) sch.add(1.55 + i * 0.04, (t) => sparks.emit(t, new THREE.Vector3(1.1, gy + 0.05, 0.5), new THREE.Vector3(0, 1, 0), 2, { area: 0.08, speed: 0.5 }))
     const F = {}
@@ -1033,7 +1106,7 @@ export const A12 = {
       fishAt(t, gy, F)
       const lunge = sm(rg(t, 0.98, 1.17)) * (1 - sm(rg(t, 1.3, 1.8)))
       const dive = sm(rg(t, 0.98, 1.2)) * (1 - sm(rg(t, 1.45, 1.95)))
-      pel.object.position.set(0.0 + 0.42 * lunge, gy, 0.0 + 0.32 * lunge); pel.object.rotation.set(0, 0.45 - 0.2 * lunge, 0)
+      pel.object.position.set(0.0 + 0.42 * lunge, S.H(0.42 * lunge, 0.32 * lunge), 0.0 + 0.32 * lunge); pel.object.rotation.set(0, 0.45 - 0.2 * lunge, 0)
       const sky = sm(rg(t, 0.45, 0.62)) * (1 - sm(rg(t, 0.62, 0.9)))
       if (F.vis && t < 1.0) lookT.set(F.x, F.y, F.z); else if (F.vis) lookT.set(F.x, F.y, F.z); else lookT.set(0.8, 2.5, 1.0)
       const lk = look.step(lookT, dt)
@@ -1047,7 +1120,7 @@ export const A12 = {
         blink: pulse(t, 1.65, 0.16),
       }
     })
-    const reset = () => { pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset(); sparks.reset() }
+    const reset = () => { pel.reset(); stepper.reset(); look.reset(); sch.reset(); sand.reset(); sparks.reset(); nextDrip = 1.3 }
     reset()
     const camK = camPath([[0, 0.55, 0.85, 3.9, 0.35, 0.78, 0, 36], [1, 0.9, 0.7, 3.5, 0.7, 0.5, 0.4, 34], [2, 1.05, 0.6, 3.3, 0.95, 0.4, 0.45, 32]])
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3(1, 1, 1)
@@ -1056,14 +1129,17 @@ export const A12 = {
       update(t, dt) {
         S.set.update(shot.start + t)
         fishAt(t, gy, F)
+        if (F.vis) F.y += S.H(F.x, F.z) - gy
         fish.visible = F.vis
         if (F.vis) {
           e.set(F.rx || 0, F.ry || 0, F.rz || 0, 'YXZ'); q.setFromEuler(e); p.set(F.x, F.y, F.z)
-          m.compose(p, q, sc); fish.setMatrixAt(0, m); fish.instanceMatrix.needsUpdate = true
+          m.compose(p, q, sc.set(1.35, 1.35, 1.35)); fish.setMatrixAt(0, m); fish.instanceMatrix.needsUpdate = true
           fish.userData.flop.array[0] = F.flop; fish.userData.flop.needsUpdate = true; fish.userData.uTime.value = t
-          glow.position.set(F.x, F.y + 0.1, F.z + 0.1); glow.intensity = 0.9
+          glow.position.set(F.x, F.y + 0.1, F.z + 0.1); glow.intensity = 0.35
         } else glow.intensity = 0
-        sch.run(t); stepper.step(t, dt, dt === 0); sand.update(t); sparks.update(t)
+        sch.run(t); stepper.step(t, dt, dt === 0)
+        while (nextDrip <= t && nextDrip < 2.0) { const tp = pel.socket('billTip'); if (tp) { wpos(tp, tipP); sand.emit(nextDrip, new THREE.Vector3(tipP.x, tipP.y, tipP.z), new THREE.Vector3(0.1, -0.5, 0.1), 7, { area: 0.06, speed: 0.3, size: 1.8, spread: 1.0 }) } nextDrip += 0.05 }
+        sand.update(t); sparks.update(t)
       },
       camera(t, cam) { camK(t, cam, kit); kit.handheld(cam, t, 1.4); kit.shake(cam, t, 0.014 * bump(t, 1.0, 0.07) + 0.016 * bump(t, 1.2, 0.08), 14, 7) },
       post: () => ({ bars: 0.1, grain: 0.04 }),
@@ -1086,7 +1162,8 @@ export const A13 = {
     const { THREE, kit } = S
     const pel = makePel(S, 'hero', 1)
     const gy = S.H(0, 0)
-    const sand = makePS(S, 'sand', 520, 91), dust = makePS(S, 'dust', 120, 92)
+    const sand = makePS(S, 'sand', 2200, 91), dust = makePS(S, 'dust', 120, 92), feath = makePS(S, 'feathers', 80, 93)
+    sand.tint.setRGB(1.3, 1.08, 0.82); dust.tint.setRGB(1.25, 1.05, 0.82)
     const ringMat = new THREE.MeshBasicMaterial({ color: 0xffc98a, transparent: true, opacity: 0.0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.88, 1.0, 96, 1), ringMat); ring.rotation.x = -PI / 2; S.W.add(ring)
     S.disposables.push({ dispose() { ring.geometry.dispose(); ringMat.dispose() } })
@@ -1094,8 +1171,13 @@ export const A13 = {
     const SH = 0.12
     for (let i = 0; i < 28; i++) {
       const a = (i / 28) * PI * 2
-      sch.add(SH, (t) => { const d = new THREE.Vector3(Math.cos(a), 0.12, Math.sin(a)); sand.emit(t, new THREE.Vector3(Math.cos(a) * 0.55, gy + 0.03, Math.sin(a) * 0.55), d, 6, { area: 0.05, speed: 2.4, size: 1.2, spread: 0.35 }) })
+      sch.add(SH, (t) => { const d = new THREE.Vector3(Math.cos(a), 0.12, Math.sin(a)); sand.emit(t, new THREE.Vector3(Math.cos(a) * 0.55, gy + 0.03, Math.sin(a) * 0.55), d, 16, { area: 0.05, speed: 2.8, size: 2.6, spread: 0.35 }) })
     }
+    // the scream is a pressure wave: the dune is shoved outward ring after ring, a ribbon of sand streams down-wind, feathers are torn off
+    for (let i = 0; i < 9; i++) sch.add(SH + 0.07 * i, () => S.mark.ring(0, 0, 0.7 + 0.62 * i, 20 + 4 * i, 0.2 + 0.02 * i, Math.max(0.25, 0.8 - 0.07 * i)))
+    for (let i = 0; i < 14; i++) sch.add(0.18 + 0.2 * i, (t) => sand.emit(t, new THREE.Vector3(2.4 - 0.2 * i % 2, gy + 0.06, -1.5 + (i * 0.37) % 3), new THREE.Vector3(-1, 0.1, 0.12), 70, { area: 1.3, speed: 2.4, size: 2.4, spread: 0.3 }))
+    for (const tt of [0.1, 0.45, 0.9]) sch.add(tt, (t) => feath.emit(t, new THREE.Vector3(0, gy + 0.9, 0.1), new THREE.Vector3(-0.8, 0.7, 0.5), 20, { area: 0.25, speed: 1.6 }))
+    sch.add(0.0, () => { S.mark.foot(-0.12, 0.0, 0.95, 0.2, 0.9); S.mark.foot(0.12, 0.0, 0.95, 0.2, 0.9) })
     sch.add(SH, (t) => dust.emit(t, new THREE.Vector3(0, gy + 0.05, 0), new THREE.Vector3(0, 0.4, 0), 12, { area: 0.7, speed: 2.0, size: 1.2, spread: 1.4 }))
     const stepper = pelStepper(pel, (t, dt) => {
       pel.object.position.set(0, gy, 0); pel.object.rotation.set(0, 0.95, 0)
@@ -1105,7 +1187,7 @@ export const A13 = {
         pouchStretch: 1, bill: 1, wing: { L: { spread: 0.45 + 0.1 * Math.sin(t * 7), raise: 0.6 }, R: { spread: 0.45 + 0.1 * Math.sin(t * 6.2 + 1), raise: 0.6 } }, fluff: 0.6,
       }
     })
-    const reset = () => { pel.reset(); stepper.reset(); sch.reset(); sand.reset(); dust.reset() }
+    const reset = () => { pel.reset(); stepper.reset(); sch.reset(); sand.reset(); dust.reset(); feath.reset() }
     reset()
     const camK = camPath([[0, 2.0, 0.3, 5.2, 0, 1.2, 0, 27], [3, 1.6, 0.3, 4.4, 0, 1.3, 0, 24]])
     return {
@@ -1113,8 +1195,8 @@ export const A13 = {
       update(t, dt) {
         S.set.update(shot.start + t)
         const u = t - SH
-        if (u > 0) { const r = 0.4 + 5.2 * (1 - Math.exp(-u * 1.8)) * 1.35; ring.position.set(0, gy + 0.04, 0); ring.scale.set(r, r, r); ringMat.opacity = 0.45 * Math.exp(-u * 1.9) } else ringMat.opacity = 0
-        sch.run(t); stepper.step(t, dt, dt === 0); sand.update(t); dust.update(t)
+        if (u > 0) { const r = 0.4 + 5.2 * (1 - Math.exp(-u * 1.8)) * 1.35; ring.position.set(0, gy + 0.04, 0); ring.scale.set(r, r, r); ringMat.opacity = 0.18 * Math.exp(-u * 1.9) } else ringMat.opacity = 0
+        sch.run(t); stepper.step(t, dt, dt === 0); sand.update(t); dust.update(t); feath.update(t)
       },
       camera(t, cam) {
         camK(t, cam, kit); kit.handheld(cam, t, 1.2)
@@ -1142,63 +1224,73 @@ export const A14 = {
     { t: 0.62, type: 'clunk', gain: 0.45 }, { t: 1.12, type: 'clunk', gain: 0.45 }, { t: 1.62, type: 'clunk', gain: 0.45 },
   ],
   build(k, shot) {
-    const Z0 = -17.5 // shot frame; world z = +17.5 where the dune climbs
-    const S = nightStage(k, shot, [0, 0, Z0 - 1])
+    // the dune face: shot-frame (3, 8) = world (-3, -8). He climbs toward world -x/-z where the real dune steepens; the camera waits ahead on
+    // the slope (so it looks toward world +z, the hero direction) and we see his tired face with the whole trail running back behind him.
+    const P0 = { x: 3.0, z: 8.0 }, YAW = 0.46
+    const S = nightStage(k, shot, [P0.x, 0, P0.z])
     const { THREE, kit } = S
     const pel = makePel(S, 'hero', 1); pel.setBandage({ wingL: true })
     const bike = makeBike(S, { seed: 3 }); bike.set({ wheelRoundness: 0, chainLinks: 0, pedalAttach: 0 })
-    const dust = makePS(S, 'dust', 80, 101), sand = makePS(S, 'sand', 200, 102)
+    const dust = makePS(S, 'dust', 80, 101), sand = makePS(S, 'sand', 900, 102)
+    sand.tint.setRGB(1.5, 1.3, 1.1); dust.tint.setRGB(1.4, 1.25, 1.1)
     const warm = new THREE.PointLight(0xffa860, 0, 4, 1.6); S.W.add(warm)
-    const FLAT = () => ({ y: 0, nx: 0, ny: 1, nz: 0 })
     let sim = null
-    const V = 0.62
+    const V = 0.6
     const anch = {}, ride = {}
     const look = new Lag3(THREE, 0.2), lookT = new THREE.Vector3()
-    const hd = new THREE.Vector3(), prints = []
-    // footprints: dark ellipses laid on the sand behind him at each footfall
-    const printGeo = new THREE.CircleGeometry(0.06, 14)
-    const printMat = new THREE.MeshBasicMaterial({ color: 0x030201, transparent: true, opacity: 0.6, depthWrite: false, fog: false })
-    const printMesh = new THREE.InstancedMesh(printGeo, printMat, 40); printMesh.frustumCulled = false; printMesh.count = 0; S.W.add(printMesh)
-    S.disposables.push({ dispose() { printGeo.dispose(); printMat.dispose() } })
-    const reset_prints = () => { prints.length = 0; printMesh.count = 0 }
-    let lastStep = -1
-    const mkSim = () => { sim = k.bikesim.createBikeSim({ ground: FLAT, x: 0, z: Z0, yaw: PI, roundness: 0, seed: 5, speed: V }); lastStep = -1 }
-    const m4 = new THREE.Matrix4(), qq = new THREE.Quaternion(), e = new THREE.Euler()
-    const layPrint = (x, z, side) => {
-      const y = S.H(x, z) + 0.008
-      e.set(-PI / 2, 0, hash1(prints.length) * 0.5 - 0.25); qq.setFromEuler(e)
-      m4.compose(new THREE.Vector3(x + side * 0.1, y, z), qq, new THREE.Vector3(0.75, 1.6, 1))
-      printMesh.setMatrixAt(prints.length, m4); prints.push(1); printMesh.count = prints.length; printMesh.instanceMatrix.needsUpdate = true
+    const hd = new THREE.Vector3(Math.sin(YAW), 0, Math.cos(YAW)), pp = new THREE.Vector3(hd.z, 0, -hd.x)
+    let lastStep = -1, lastM = -1
+    const mkSim = () => { sim = k.bikesim.createBikeSim({ ground: S.ground, accel: 9, maxSpeed: 1.2, x: P0.x, z: P0.z, yaw: YAW, roundness: 0, seed: 5, speed: V }); lastStep = -1; lastM = -1 }
+    const laidTrail = () => { // everything he has already done: a long staggered footprint trail and the square-wheel dashes, running back down the dune
+      for (let i = 1; i < 34; i++) {
+        const d = i * 0.52 + 0.62, side = i & 1 ? 1 : -1
+        S.mark.foot(P0.x - hd.x * d + pp.x * 0.13 * side, P0.z - hd.z * d + pp.z * 0.13 * side, YAW + (side * 0.12), 0.22, 0.95)
+      }
+      for (let d = 0.1; d < 17; d += 0.1) if ((d % 0.5) < 0.36) S.mark.track(P0.x - hd.x * d, P0.z - hd.z * d, YAW, 0.055, 0.9)
     }
     const stepper = pelStepper(pel, (t, dt) => {
       const s = sim.state
       bike.object.updateMatrixWorld(true); bike.anchors(anch)
-      hd.set(Math.sin(s.yaw), 0, Math.cos(s.yaw))
-      pel.object.position.set(s.x - hd.x * 0.62, S.H(s.x, s.z) + 0.0, s.z - hd.z * 0.62 + 0.0)
-      pel.object.rotation.set(0, s.yaw, 0)
+      const hx = Math.sin(s.yaw), hz = Math.cos(s.yaw)
+      pel.object.position.set(s.x - hx * 0.62, 0, s.z - hz * 0.62)
       pel.object.position.y = S.H(pel.object.position.x, pel.object.position.z)
+      pel.object.rotation.set(0, s.yaw, 0)
       Object.assign(ride, { gripL: anch.gripL, gripR: anch.gripR })
-      lookT.set(s.x + 0.3, S.H(s.x, s.z) + 0.2 + 0.1 * Math.sin(t * 1.5), s.z - 1.2) // head hangs, eyes on the next metre of sand
-      return { action: 'push', phase: Math.abs(s.z - Z0) / 0.52 * PI, ride, look: look.step(lookT, dt), emotion: { tired: 1, sad: 0.35 }, bill: 0.05, lids: 0.15, lean: 0.04 * Math.sin(t * 2.8), wing: { R: { spread: 0.1 } } }
+      lookT.set(s.x + hx * 0.4, S.H(s.x, s.z) + 0.15 + 0.08 * Math.sin(t * 1.5), s.z + hz * 0.4 + 0.9) // eyes on the next metre of dune, then up at us
+      const up = sm(rg(t, 1.1, 1.6))
+      lookT.lerp(new THREE.Vector3(s.x + 1.6, S.H(s.x, s.z) + 0.55, s.z + 2.6), up * 0.5)
+      return { action: 'push', phase: Math.abs(s.z - P0.z) / 0.52 * PI, ride, look: look.step(lookT, dt), emotion: { tired: 1, sad: 0.5 }, bill: 0.04, lids: 0.2, lean: 0.14 + 0.05 * Math.sin(t * 2.8), wing: { R: { spread: 0.1 } } }
     })
-    const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); reset_prints(); dust.reset(); sand.reset() }
-    reset()
     const sch = makeSched()
-    const camK = camPath([[0, 2.2, 0.5, Z0 + 2.9, 0.0, 0.62, Z0 - 0.7, 36], [2, 1.9, 0.42, Z0 + 1.5, 0.0, 0.62, Z0 - 2.0, 34]])
+    for (let i = 0; i < 9; i++) sch.add(0.1 + 0.22 * i, (t) => { // wind lifting ribbons of sand across the trail: the dune starts to erase him
+      const s = sim.state; sand.emit(t, new THREE.Vector3(s.x + 1.0 - 0.7 * (i % 3), S.H(s.x, s.z) + 0.06, s.z - 1.2 - 1.1 * (i % 4)), new THREE.Vector3(-1, 0.06, 0.1), 26, { area: 1.2, speed: 2.1, size: 1.5, spread: 0.3 })
+    })
+    const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); sch.reset(); dust.reset(); sand.reset(); laidTrail() }
+    reset()
     return {
       scene: S.scene, reset,
       update(t, dt) {
         S.set.update(shot.start + t)
         if (dt > 0) sim.step(dt, { targetSpeed: V, skill: 1, steer: 0 })
         const s = sim.state
-        sim.applyTo(bike); bike.object.position.y += S.H(s.x, s.z); bike.update(dt)
-        const step = Math.floor(Math.abs(s.z - Z0) / 0.5)
-        if (step !== lastStep) { lastStep = step; if (step >= 0 && dt > 0) layPrint(s.x, s.z + 0.62, step & 1 ? 1 : -1) }
+        sim.applyTo(bike); bike.update(dt)
+        const hx = Math.sin(s.yaw), hz = Math.cos(s.yaw)
+        const step = Math.floor(Math.abs(s.z - P0.z) / 0.45)
+        if (step !== lastStep && dt > 0) { lastStep = step; const side = step & 1 ? 1 : -1; const fx = s.x - hx * 0.62 + pp.x * 0.13 * side, fz = s.z - hz * 0.62 + pp.z * 0.13 * side; S.mark.foot(fx, fz, YAW + side * 0.12, 0.22, 1.0); sand.emit(t, new THREE.Vector3(fx, S.H(fx, fz) + 0.03, fz), new THREE.Vector3(-0.4, 0.8, -0.2), 14, { area: 0.08, speed: 0.9, size: 1.4 }) }
+        const qm = Math.floor(t * 60)
+        if (qm !== lastM && dt > 0) { lastM = qm; if (s.bumpY < 0.03) for (const o of [-0.425, 0.425]) S.mark.track(s.x + hx * o, s.z + hz * o, s.yaw, 0.055, 0.95) }
         warm.position.set(s.x + 0.4, S.H(s.x, s.z) + 0.55, s.z + 0.2); warm.intensity = 0.0
-        stepper.step(t, dt, dt === 0); dust.update(t); sand.update(t)
+        sch.run(t); stepper.step(t, dt, dt === 0); dust.update(t); sand.update(t)
       },
-      camera(t, cam) { camK(t, cam, kit); cam.rotateZ(0.07); kit.handheld(cam, t, 2.4) },
-      post: () => ({ bars: 0.1, grain: 0.07, ...NIGHT, vignette: 0.45 }),
+      camera(t, cam) {
+        const s = sim.state, hx = Math.sin(YAW), hz = Math.cos(YAW), px = hz, pz = -hx
+        const ahead = lerp(2.6, 2.3, t / 2), side = lerp(2.0, 1.7, t / 2)
+        const cx = s.x + hx * ahead + px * side, cz = s.z + hz * ahead + pz * side
+        const lx = s.x - hx * 0.2, lz = s.z - hz * 0.2
+        kit.aim(cam, [cx, S.H(cx, cz) + 1.15, cz], [lx - hx * 0.3, S.H(lx, lz) + 0.8, lz - hz * 0.3], 38)
+        cam.rotateZ(0.08); kit.handheld(cam, t, 2.2)
+      },
+      post: () => ({ bars: 0.1, grain: 0.07, ...NIGHT, exposure: 0.62, vignette: 0.4 }),
       dispose: dispose(S),
     }
   },
@@ -1274,7 +1366,9 @@ export const A16 = {
     const pel = makePel(S, 'hero', 1); pel.setBandage({ wingL: true })
     const bike = makeBike(S, { seed: 3 })
     bike.set({ wheelRoundness: 1, chainLinks: 1, pedalAttach: 1 })
-    const dust = makePS(S, 'dust', 60, 121), sand = makePS(S, 'sand', 160, 122)
+    const dust = makePS(S, 'dust', 60, 121), sand = makePS(S, 'sand', 500, 122)
+    sand.tint.setRGB(1.3, 1.08, 0.82)
+    let lastM = -1
     const FLAT = () => ({ y: 0, nx: 0, ny: 1, nz: 0 })
     let sim = null, injected = false
     const anch = {}, ride = {}
@@ -1289,7 +1383,7 @@ export const A16 = {
       lookT.set(s.x * 0.3, 0.45, s.z + 3)
       return { action: 'ride', ride, phase: s.crank, look: look.step(lookT, dt), emotion: { fear: 0.25 + 0.7 * sm(rg(t, 0.55, 0.95)), hunger: 0.2, desire: 0.35 * (1 - sm(rg(t, 0.5, 0.9))) }, bill: 0.12, lean: s.lean * 0.4, wing: { L: { spread: 0.06 + 0.3 * sm(rg(t, 0.6, 1.0)) }, R: { spread: 0.06 + 0.3 * sm(rg(t, 0.6, 1.0)) } } }
     })
-    const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); dust.reset(); sand.reset() }
+    const reset = () => { mkSim(); pel.reset(); stepper.reset(); look.reset(); dust.reset(); sand.reset(); lastM = -1 }
     reset()
     const camK = camPath([[0, 0.7, 0.62, 5.6, 0.0, 0.85, 0.3, 38], [1, 0.55, 0.55, 5.0, 0.1, 0.8, 1.4, 38]])
     return {
@@ -1302,6 +1396,12 @@ export const A16 = {
         }
         const s = sim.state
         sim.applyTo(bike); bike.object.position.y += S.H(s.x, s.z); bike.update(dt)
+        const qm = Math.floor(t * 60)
+        if (qm !== lastM && dt > 0) { // round wheels now: an unbroken, wobbling tyre line, sand flicked off the rear tyre
+          lastM = qm; const hx = Math.sin(s.yaw), hz = Math.cos(s.yaw)
+          for (const o of [-0.425, 0.425]) S.mark.track(s.x + hx * o, s.z + hz * o, s.yaw, 0.045, 0.85)
+          if (qm % 6 === 0) sand.emit(t, new THREE.Vector3(s.x - hx * 0.425, S.H(s.x, s.z) + 0.03, s.z - hz * 0.425), new THREE.Vector3(-hx, 0.9, -hz), 18, { area: 0.04, speed: 1.0 + s.speed * 0.4, size: 1.8, spread: 0.5 })
+        }
         stepper.step(t, dt, dt === 0); dust.update(t); sand.update(t)
       },
       camera(t, cam) { camK(t, cam, kit); kit.handheld(cam, t, 1.5) },
@@ -1316,7 +1416,14 @@ for (const d of [A02, A03, A04, A05, A06, A07, A08, A09, A10, A11, A12, A13, A14
   const b = d.build
   d.build = (k, shot) => {
     const r = b(k, shot), c = r.camera, q = new k.THREE.Quaternion().setFromAxisAngle(new k.THREE.Vector3(0, 1, 0), PI)
-    if (c) r.camera = (t, cam) => { c(t, cam); cam.position.x = -cam.position.x; cam.position.z = -cam.position.z; cam.quaternion.premultiply(q) }
+    const st = lastStage
+    if (c) r.camera = (t, cam) => {
+      c(t, cam); cam.position.x = -cam.position.x; cam.position.z = -cam.position.z; cam.quaternion.premultiply(q)
+      const gy = st.set.heightAt(cam.position.x, cam.position.z) + 0.25 // never under the sand
+      if (cam.position.y < gy) cam.position.y = gy
+    }
+    const rs = r.reset
+    r.reset = () => { st.set.reset?.(); rs?.() }
     return r
   }
 }

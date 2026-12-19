@@ -70,3 +70,37 @@ picture event happens (same constants as the animation). The score already has t
   moments of the real film; judge MOTION on strips, not single stills.
 - Screenshots go to `/private/tmp/claude-501/s/791860518616/scratchpad/`. READ every image you take.
 - Never render video on this Mac.
+
+## v2 — the real landscape is the ground, and the world must answer the characters
+x10n's verdict on v1: "why it look shit … interaction with environment … environment is not looking good … you are
+not using your creativity". Our set floors were covering silverscreen's gorgeous terrain, and nothing marked the ground.
+
+**Real terrain.** In `ember`, `caldera`, `rift`, `crossing` and `basilica`, `k.sets.buildSet()` now returns the
+silverscreen landscape itself as the floor: `set.heightAt / normalAt` are evaluated on the GPU from the film's own
+height function (dunes(), ground(), land()), and an invisible proxy surface catches shadows. The terrain is NOT flat:
+re-block every shot there — wheels, feet, cameras and props must all use `set.heightAt(x, z)`; keep cameras above the
+terrain (check `heightAt` under the camera + margin); frame the real landscape (dunes, mesas, lava rivers, ice cliffs,
+canyon). World +Z is the hero direction. Other worlds keep their built sets.
+
+**Interaction API** (terrain worlds: `set.ground`; it is in world coordinates — convert if your content lives in a
+rotated group):
+- `set.ground.track(x, z, yaw, width, depth)` — call every update step a tyre touches: real tyre tracks.
+- `set.ground.foot(x, z, yaw, size, depth)` — webbed footprint (three toe gouges + pad).
+- `set.ground.stamp(x, z, r, depth, rz, yaw)` — craters, body imprints (a faceplant, a pelican lying in snow),
+  skid marks, scorch.
+- `set.reset()` clears the marks: call it from your shot's `reset()`. `set.update(t)` uploads them.
+In set worlds (switchback, viaduct, nightfall, citadel, frost, observatory, towers) build the equivalent yourself
+(decal strips, dust, displaced props).
+
+**Interaction checklist — every shot needs at least two that read on screen:**
+- marks: tracks, footprints, craters, drag lines, glowing lava tracks that cool to black, a body-shaped snow imprint
+- spray: sand/dust/snow/ash/chaff kicked by wheels and feet, coloured like the ground under them, lit by the sun,
+  thick enough to read (not faint sprites)
+- displacement: pebbles/fish/debris knocked and rolling, wheat parting and springing back, snow falling off feathers
+- light: lava glow and lightning lighting the characters, rim light from the backdrop sun, shadows on the terrain
+- air: wind ruffling feathers and crest, blowing sand ribbons across the ground, breath vapour in snow, heat shimmer
+- weight: landings compress tyres and legs, dust bursts on impacts, camera shake sized to the impact
+
+**Creativity:** add 2–3 moments per act that only this world could give (riding down a dune face with a sand slide,
+skidding on lava crust, PEL's snow imprint left behind as he stands, a fish skipping across sand leaving marks…).
+Make the camera find the most beautiful angle of the real landscape for every shot.

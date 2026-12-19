@@ -596,6 +596,7 @@ export function createPelican({ variant = 'hero', seed = 1 } = {}) {
     if (st.tail) { if (st.tail.pitch !== undefined) T[I.tailP] = st.tail.pitch; if (st.tail.spread !== undefined) T[I.tailS] = st.tail.spread }
     if (st.wing) for (const s of ['L', 'R']) { const w = st.wing[s]; if (!w) continue; if (w.spread !== undefined) T[I[s + 'sp']] = w.spread; if (w.raise !== undefined) T[I[s + 'ra']] = w.raise; if (w.flap !== undefined) T[I[s + 'fl']] = w.flap }
     if (st.lids) { T[I.upOpen] -= st.lids * 0.6; T[I.lowUp] += st.lids * 0.4 }
+    if (st.headPose) for (const c of ['hp', 'hy', 'hr', 'npitch', 'nbow', 'nyaw', 'reach']) if (st.headPose[c] !== undefined) T[I[c]] = st.headPose[c]
     // face smoothing (so cuts between emotions glide in 0.06 s)
     const fk = face.init ? 1 - Math.exp(-dt / 0.055) : 1; face.init = true
     face.upOpen += (T[I.upOpen] - face.upOpen) * fk; face.lowUp += (T[I.lowUp] - face.lowUp) * fk; face.sq += (T[I.sq] - face.sq) * fk

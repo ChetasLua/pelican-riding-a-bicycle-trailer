@@ -19,6 +19,10 @@ frustration, pain, hunger, anger, desire, love, greed, cheating and one very tir
   the trailer's camera through a one-line patch, so the landscapes become matte paintings that move with
   the shot. Foreground sets dissolve into them through a fog that samples the backdrop pixel behind them,
   and characters are lit by an environment map rendered from the backdrop itself.
+- **Real terrain (v2)**: for the dune, volcano, lava-rift and snowfield worlds, a GPU probe evaluates the
+  film's own height function on a grid, so the riders roll on the actual painted ground. A trail map on
+  that ground keeps tyre tracks, footprints, body imprints, scorch marks and glowing lava tracks, and the
+  sun direction is read from each film's shader so cast shadows line up with the painted light.
 - **Characters**: a procedural great white pelican rig (layered instanced feathers, IK legs, a pouch that
   inflates and stretches, eyelids and brows that act), its chrome villain twin OVERFIT, and NANO the chick.
 - **Physics**: a deterministic rigid-body engine, a bicycle dynamics model with a balance skill, square

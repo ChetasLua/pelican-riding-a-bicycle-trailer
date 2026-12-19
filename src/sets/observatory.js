@@ -43,7 +43,7 @@ export function build() {
     },
   })
   const mat = groundMaterial(soil, { key: 'obs-soil', normalScale: 1.2, envMapIntensity: 0.9, spec: 0.35, edge: [0, 0, 12, 100], edgeAdd: 700 })
-  mat.emissiveMap = soil.map; mat.emissive.setRGB(0.3, 0.2, 0.24) // dusk sky-fill: ground is lit mostly by the sky, not the horizon sun
+  mat.envMapIntensity = 2.4; mat.color.setRGB(1.5, 1.35, 1.35) // IBL from the backdrop does the sky fill
   const terrain = makeTerrain({
     cx: 0, cz: -20, hx: 260, hz: 280, nx: 250, nz: 260, ax: 0.07, az: 0.07, height: heightAt, tile, material: mat,
     color: (x, z, y, dx, dz, c) => {
